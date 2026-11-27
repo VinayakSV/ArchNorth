@@ -4,6 +4,9 @@ import { createTheme } from '@mui/material/styles';
 export const FONT_SANS = "'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 export const FONT_MONO = "'Fira Code Variable', 'Fira Code', 'Cascadia Code', Menlo, Consolas, 'DejaVu Sans Mono', monospace";
 
+// The bordered frame around every code block, with or without language tabs.
+export const CODE_FRAME_SX = { my: 2, borderRadius: 2, overflow: 'hidden', border: '1px solid', borderColor: 'divider' };
+
 const getTheme = (mode) =>
   createTheme({
     palette: {

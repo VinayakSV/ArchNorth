@@ -16,7 +16,7 @@
 
 1. The Call-Center-with-a-Specialist Analogy
 2. Reference Architecture for an LLM Feature
-3. Your First Call — Official SDKs (Java & TypeScript)
+3. Your First Call — Official SDKs (Java, Python & TypeScript)
 4. Conversations & State
 5. Streaming to the Browser (SSE)
 6. Tool Use (Function Calling) — Letting the Model Call Your Code
@@ -25,7 +25,7 @@
 9. Security Basics for LLM Endpoints
 10. Frameworks: Official SDK vs Spring AI vs LangChain4j
 11. Practice Assignments (Low / Medium / High)
-12. Mini Project — Streaming Order Assistant in Spring Boot
+12. Mini Project — Streaming Order Assistant (Spring Boot or FastAPI)
 13. Interview Corner
 14. Quick Reference
 
@@ -73,7 +73,15 @@ flowchart LR
 
 ## 3. Your First Call — Official SDKs
 
-### Java (official SDK: `com.anthropic:anthropic-java`)
+<div class="callout-info">
+
+**Running the examples.** The code examples come in **Java** and **Python**: pick a tab once, and every lesson remembers it. Each example reads two environment variables, never values in code: `ANTHROPIC_API_KEY` (your key) and `ANTHROPIC_MODEL` (the model ID you chose from the provider's model list). Versions used: Java 21 with `com.anthropic:anthropic-java` 3.14.0; Python 3.11+ with `pip install anthropic==2.14.0 fastapi==0.165.0 uvicorn==0.54.0 pybreaker==1.4.1`.
+
+</div>
+
+### Java or Python (official SDKs: `com.anthropic:anthropic-java`, `anthropic`)
+
+<div class="code-tabs">
 
 ```java
 import com.anthropic.client.AnthropicClient;
@@ -84,9 +92,9 @@ import com.anthropic.models.messages.MessageCreateParams;
 AnthropicClient client = AnthropicOkHttpClient.fromEnv();   // ANTHROPIC_API_KEY from the environment
 
 MessageCreateParams params = MessageCreateParams.builder()
-    .model("claude-opus-5")
+    .model(System.getenv("ANTHROPIC_MODEL"))                // the model ID comes from the environment too
     .maxTokens(16000L)
-    .system("You are a concise assistant for ShopKart customer support agents.")
+    .system("You are a concise assistant for ShopNorth customer support agents.")
     .addUserMessage("Summarize the refund policy for damaged items in 3 bullets.")
     .build();
 
@@ -96,7 +104,31 @@ response.content().stream()
     .forEach(text -> System.out.println(text.text()));
 ```
 
-Wire it as a Spring bean once (the client is thread-safe and holds a connection pool):
+```python
+import os
+
+from anthropic import Anthropic
+
+client = Anthropic()  # ANTHROPIC_API_KEY from the environment
+
+response = client.messages.create(
+    model=os.environ["ANTHROPIC_MODEL"],  # the model ID comes from the environment too
+    max_tokens=16000,
+    system="You are a concise assistant for ShopNorth customer support agents.",
+    messages=[
+        {"role": "user", "content": "Summarize the refund policy for damaged items in 3 bullets."},
+    ],
+)
+for block in response.content:
+    if block.type == "text":
+        print(block.text)
+```
+
+</div>
+
+Create the client once and share it (it's thread-safe and holds a connection pool): a Spring bean in Java, a cached FastAPI dependency in Python.
+
+<div class="code-tabs">
 
 ```java
 @Configuration
@@ -107,6 +139,20 @@ class LlmConfig {
     }
 }
 ```
+
+```python
+from functools import lru_cache
+
+from anthropic import Anthropic
+
+
+@lru_cache(maxsize=1)
+def get_llm_client() -> Anthropic:
+    """One client for the whole process. In a route: client: Anthropic = Depends(get_llm_client)."""
+    return Anthropic()
+```
+
+</div>
 
 ### TypeScript (Node backend: `@anthropic-ai/sdk`)
 
@@ -142,16 +188,42 @@ for (const block of response.content) {
 
 The API is **stateless**: you send the full conversation each time.
 
+<div class="code-tabs">
+
 ```java
 MessageCreateParams params = MessageCreateParams.builder()
-    .model("claude-opus-5")
+    .model(System.getenv("ANTHROPIC_MODEL"))
     .maxTokens(16000L)
     .system(SUPPORT_SYSTEM_PROMPT)
     .addUserMessage("My order ORD-4412 hasn't arrived.")
     .addAssistantMessage("I'm sorry about that. Let me check — can you confirm the delivery pincode?")
     .addUserMessage("560034")
     .build();
+
+Message reply = client.messages().create(params);
 ```
+
+```python
+import os
+
+from anthropic import Anthropic
+
+SUPPORT_SYSTEM_PROMPT = "You are ShopNorth's order-support assistant. Be brief and polite."
+
+client = Anthropic()
+reply = client.messages.create(
+    model=os.environ["ANTHROPIC_MODEL"],
+    max_tokens=16000,
+    system=SUPPORT_SYSTEM_PROMPT,
+    messages=[  # the whole conversation, rebuilt from your database on every request
+        {"role": "user", "content": "My order ORD-4412 hasn't arrived."},
+        {"role": "assistant", "content": "I'm sorry about that. Let me check — can you confirm the delivery pincode?"},
+        {"role": "user", "content": "560034"},
+    ],
+)
+```
+
+</div>
 
 | Design choice | Recommendation |
 |---------------|----------------|
@@ -172,7 +244,9 @@ MessageCreateParams params = MessageCreateParams.builder()
 
 Without streaming, users stare at a spinner for the whole generation time. With streaming, text appears within a second or two. For long outputs, streaming also avoids HTTP timeouts on the backend call.
 
-### Java — stream from the SDK into a Spring `SseEmitter`
+### Stream from the SDK to the browser: a Spring `SseEmitter` in Java, a FastAPI `StreamingResponse` in Python
+
+<div class="code-tabs">
 
 ```java
 @RestController
@@ -187,7 +261,7 @@ class AssistantController {
     SseEmitter stream(@RequestBody AskRequest req, Principal user) {
         SseEmitter emitter = new SseEmitter(120_000L);                 // 2-minute cap
         MessageCreateParams params = MessageCreateParams.builder()
-            .model("claude-opus-5")
+            .model(System.getenv("ANTHROPIC_MODEL"))
             .maxTokens(64000L)
             .system(SUPPORT_SYSTEM_PROMPT)
             .addUserMessage(req.question())
@@ -213,6 +287,49 @@ class AssistantController {
     }
 }
 ```
+
+```python
+import asyncio
+import os
+
+from anthropic import AsyncAnthropic
+from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+SUPPORT_SYSTEM_PROMPT = "You are ShopNorth's order-support assistant. Be brief and polite."
+
+app = FastAPI()
+client = AsyncAnthropic()
+
+
+class AskRequest(BaseModel):
+    question: str
+
+
+def sse_event(text: str) -> str:
+    # One "data:" line per line of text, so newlines inside a chunk survive.
+    return "".join(f"data: {line}\n" for line in text.split("\n")) + "\n"
+
+
+@app.post("/api/assistant/stream")
+async def stream(req: AskRequest) -> StreamingResponse:
+    async def events():
+        async with asyncio.timeout(120):  # 2-minute cap
+            async with client.messages.stream(
+                model=os.environ["ANTHROPIC_MODEL"],
+                max_tokens=64000,
+                system=SUPPORT_SYSTEM_PROMPT,
+                messages=[{"role": "user", "content": req.question}],
+            ) as llm_stream:
+                async for text in llm_stream.text_stream:
+                    yield sse_event(text)
+
+    # Client disconnected → the response stops, and leaving "async with" closes the model stream.
+    return StreamingResponse(events(), media_type="text/event-stream")
+```
+
+</div>
 
 ### Browser side
 
@@ -260,7 +377,9 @@ sequenceDiagram
     B-->>U: streamed answer
 ```
 
-### Java — the SDK's tool runner (beta helper that runs the loop for you)
+### The SDK's tool runner (beta helper that runs the loop for you)
+
+<div class="code-tabs">
 
 ```java
 @JsonClassDescription("Get the current status and ETA of one of the signed-in customer's orders")
@@ -277,7 +396,7 @@ static class GetOrderStatus implements Supplier<String> {
 
 BetaToolRunner runner = client.beta().messages().toolRunner(
     com.anthropic.models.beta.messages.MessageCreateParams.builder()
-        .model("claude-opus-5")
+        .model(System.getenv("ANTHROPIC_MODEL"))
         .maxTokens(16000L)
         .putAdditionalHeader("anthropic-beta", "structured-outputs-2025-11-13")
         .addTool(GetOrderStatus.class)
@@ -288,6 +407,43 @@ for (BetaMessage message : runner) {       // each iteration = one model turn (t
     log.debug("turn: {}", message);
 }
 ```
+
+```python
+import json
+import logging
+import os
+
+from anthropic import Anthropic, beta_tool
+
+log = logging.getLogger(__name__)
+client = Anthropic()
+
+# Stand-in for your order service, already scoped to the signed-in customer.
+CURRENT_CUSTOMER_ORDERS = {"ORD-4412": {"status": "SHIPPED", "eta": "2026-10-02"}}
+
+
+@beta_tool
+def get_order_status(order_id: str) -> str:
+    """Get the current status and ETA of one of the signed-in customer's orders.
+
+    Args:
+        order_id: Order ID in the format ORD-<digits>, e.g. ORD-4412.
+    """
+    # Your authorization + lookup: the model never touches the DB directly
+    return json.dumps(CURRENT_CUSTOMER_ORDERS.get(order_id, {"error": "ORDER_NOT_FOUND"}))
+
+
+runner = client.beta.messages.tool_runner(
+    model=os.environ["ANTHROPIC_MODEL"],
+    max_tokens=16000,
+    tools=[get_order_status],
+    messages=[{"role": "user", "content": "Where is my order ORD-4412?"}],
+)
+for message in runner:  # each iteration = one model turn (tool calls handled for you)
+    log.debug("turn: %s", message)
+```
+
+</div>
 
 For full control (approval steps, custom logging), write the loop yourself: while `stop_reason == tool_use`, execute every `tool_use` block, append **all** results in one user message as `tool_result` blocks, and call the API again.
 
@@ -323,6 +479,8 @@ An LLM API is a remote dependency with variable latency — apply every pattern 
 | **Refusal** | Don't loop retrying; show a safe message or route to a human |
 | **Bad output** (invalid JSON, rule violations) | One repair attempt with the validation error, then fail safely |
 
+<div class="code-tabs">
+
 ```java
 // Resilience4j around the call — the circuit breaker stops hammering a failing provider
 @CircuitBreaker(name = "llm", fallbackMethod = "degraded")
@@ -333,6 +491,58 @@ private Answer degraded(String question, Throwable t) {
     return Answer.fallback("Our assistant is busy right now. Here are articles that may help: ...");
 }
 ```
+
+```python
+# pybreaker + a semaphore around the call — the circuit breaker stops hammering a failing provider
+import os
+import threading
+from dataclasses import dataclass
+
+import pybreaker
+from anthropic import Anthropic
+
+client = Anthropic()
+llm_breaker = pybreaker.CircuitBreaker(fail_max=5, reset_timeout=60)
+llm_bulkhead = threading.BoundedSemaphore(25)  # cap concurrent LLM calls from this service
+
+
+@dataclass
+class Answer:
+    text: str
+    degraded: bool = False
+
+
+class BulkheadFullError(Exception):
+    pass
+
+
+@llm_breaker
+def _ask_llm(question: str) -> Answer:
+    if not llm_bulkhead.acquire(blocking=False):  # full → fail fast, don't queue
+        raise BulkheadFullError("too many LLM calls in flight")
+    try:
+        reply = client.messages.create(
+            model=os.environ["ANTHROPIC_MODEL"],
+            max_tokens=16000,
+            messages=[{"role": "user", "content": question}],
+        )
+        return Answer("".join(block.text for block in reply.content if block.type == "text"))
+    finally:
+        llm_bulkhead.release()
+
+
+def ask(question: str) -> Answer:
+    try:
+        return _ask_llm(question)
+    except Exception:  # circuit open, bulkhead full, or the call failed
+        return degraded(question)
+
+
+def degraded(question: str) -> Answer:
+    return Answer("Our assistant is busy right now. Here are articles that may help: ...", degraded=True)
+```
+
+</div>
 
 <div class="callout-scenario">
 
@@ -354,6 +564,8 @@ private Answer degraded(String question, Throwable t) {
 | **Response caching** | Cache identical or near-identical requests (FAQ answers) in Redis | Zero tokens for hits (watch personalization and staleness) |
 | **Budgets & alerts** | Per-feature and per-user token budgets; daily cost alerts | Prevents surprise bills and abuse |
 
+<div class="code-tabs">
+
 ```typescript
 // Prompt caching: the long, stable system prompt is cached and reused across requests
 const response = await client.messages.create({
@@ -365,6 +577,31 @@ const response = await client.messages.create({
 });
 console.log(response.usage.cache_read_input_tokens);   // > 0 on cache hits
 ```
+
+```python
+# Prompt caching: the long, stable system prompt is cached and reused across requests
+import os
+from pathlib import Path
+
+from anthropic import Anthropic
+
+client = Anthropic()
+LONG_STABLE_POLICY_DOCUMENT = Path("support_policies.md").read_text(encoding="utf-8")  # e.g., 30 KB
+
+
+def answer(question: str):
+    response = client.messages.create(
+        model=os.environ["ANTHROPIC_MODEL"],
+        max_tokens=16000,
+        cache_control={"type": "ephemeral"},  # automatically caches the last cacheable block
+        system=LONG_STABLE_POLICY_DOCUMENT,
+        messages=[{"role": "user", "content": question}],
+    )
+    print(response.usage.cache_read_input_tokens)  # > 0 on cache hits
+    return response
+```
+
+</div>
 
 <div class="callout-tip">
 
@@ -395,13 +632,17 @@ console.log(response.usage.cache_read_input_tokens);   // > 0 on cache hits
 | **Spring AI** | Spring-native (`ChatClient`, auto-config, `VectorStore` abstraction, observability via Micrometer), portable across providers | Abstraction can lag provider features | Spring shops wanting consistency and multi-provider portability |
 | **LangChain4j** | Rich toolkit (RAG pipelines, agents, many integrations) | Larger abstraction surface | Complex pipelines, prototyping many integrations |
 
+Python has the same choice: the official `anthropic` SDK, or a framework such as LangChain or LlamaIndex. The Python tab below shows that the plain SDK behind a FastAPI route is enough for this endpoint.
+
+<div class="code-tabs">
+
 ```java
 // Spring AI style (ChatClient fluent API) — portable across providers via configuration
 @RestController
 class FaqController {
     private final ChatClient chat;
     FaqController(ChatClient.Builder builder) {
-        this.chat = builder.defaultSystem("You answer questions about ShopKart policies concisely.").build();
+        this.chat = builder.defaultSystem("You answer questions about ShopNorth policies concisely.").build();
     }
 
     @GetMapping("/api/faq")
@@ -410,6 +651,33 @@ class FaqController {
     }
 }
 ```
+
+```python
+# Plain SDK behind a FastAPI route — the same endpoint without a framework
+import os
+
+from anthropic import Anthropic
+from fastapi import FastAPI
+from fastapi.responses import PlainTextResponse
+
+FAQ_SYSTEM_PROMPT = "You answer questions about ShopNorth policies concisely."
+
+app = FastAPI()
+client = Anthropic()
+
+
+@app.get("/api/faq", response_class=PlainTextResponse)
+def faq(q: str) -> str:
+    reply = client.messages.create(
+        model=os.environ["ANTHROPIC_MODEL"],
+        max_tokens=16000,
+        system=FAQ_SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": q}],
+    )
+    return "".join(block.text for block in reply.content if block.type == "text")
+```
+
+</div>
 
 <div class="callout-info">
 
@@ -510,7 +778,7 @@ Split intent from execution. The model may only call `prepare_cancellation(order
 
 ---
 
-## 12. 🛠️ Mini Project — Streaming Order Assistant in Spring Boot
+## 12. 🛠️ Mini Project — Streaming Order Assistant (Spring Boot or FastAPI)
 
 **Goal**: A production-shaped LLM endpoint you can demo. 3 evenings.
 
@@ -523,6 +791,8 @@ Split intent from execution. The model may only call `prepare_cancellation(order
 5. Resilience: Resilience4j circuit breaker + bulkhead around the LLM gateway; a degraded response when open.
 6. Observability: log model, prompt version, input/output/cached tokens, stop reason, latency; expose Micrometer metrics (`llm.tokens`, `llm.cost`, `llm.latency`) tagged by feature.
 7. A minimal HTML page that renders the stream and the confirm card.
+
+**Python track**: build the same thing with FastAPI on Python 3.11+: `psycopg` 3 for the `orders` table, a `StreamingResponse` for the SSE endpoint, `@beta_tool` functions that read the user from the session (never from the model), `pybreaker` plus a semaphore for the circuit breaker and bulkhead, and `pytest` with a fake gateway.
 
 **Acceptance criteria**
 

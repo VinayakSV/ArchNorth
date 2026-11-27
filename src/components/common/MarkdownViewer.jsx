@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -27,8 +27,10 @@ import hcl from 'react-syntax-highlighter/dist/esm/languages/prism/hcl';
 import properties from 'react-syntax-highlighter/dist/esm/languages/prism/properties';
 import { Box, Typography } from '@mui/material';
 import MermaidDiagram from './MermaidDiagram';
+import CodeTabs from './CodeTabs';
 import useThemeMode from '../../hooks/useThemeMode';
-import { FONT_MONO } from '../../theme/theme';
+import { codeBlocksFromHast } from '../../lib/codeTabs';
+import { CODE_FRAME_SX, FONT_MONO } from '../../theme/theme';
 
 // Only these grammars are bundled; add one here when content uses a new fence language.
 Object.entries({
@@ -144,6 +146,8 @@ const IN_APP_LINK_SX = {
   fontWeight: 600, '&:hover': { color: 'primary.dark' },
 };
 
+const isCodeTabsGroup = (className) => String(className ?? '').split(' ').includes('code-tabs');
+
 const remarkPlugins = [remarkGfm];
 const rehypePlugins = [rehypeRaw];
 
@@ -151,6 +155,19 @@ const MarkdownViewer = memo(function MarkdownViewer({ content, onNavigate }) {
   const { mode } = useThemeMode();
   const codeTheme = mode === 'dark' ? CODE_THEMES.dark : CODE_THEMES.light;
   const rootSx = useMemo(() => ({ ...markdownSx, ...codeTheme.tokens }), [codeTheme]);
+
+  const renderCode = useCallback((lang, codeStr, props) => (
+    <SyntaxHighlighter
+      useInlineStyles={false}
+      language={LANG_ALIASES[lang] || lang}
+      PreTag="div"
+      customStyle={codeTheme.pre}
+      codeTagProps={{ style: codeTheme.code }}
+      {...props}
+    >
+      {codeStr}
+    </SyntaxHighlighter>
+  ), [codeTheme]);
 
   const components = useMemo(() => ({
     code({ node, inline, className, children, ...props }) {
@@ -161,24 +178,21 @@ const MarkdownViewer = memo(function MarkdownViewer({ content, onNavigate }) {
       if (lang === 'mermaid') return <MermaidDiagram chart={codeStr} />;
 
       return !inline && lang ? (
-        <Box sx={{ my: 2, borderRadius: 2, overflow: 'hidden', border: '1px solid', borderColor: 'divider' }}>
+        <Box sx={CODE_FRAME_SX}>
           <Box sx={{ px: 2, py: 0.5, bgcolor: 'action.hover', borderBottom: '1px solid', borderColor: 'divider', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <Typography variant="caption" color="text.secondary">{lang}</Typography>
           </Box>
-          <SyntaxHighlighter
-            useInlineStyles={false}
-            language={LANG_ALIASES[lang] || lang}
-            PreTag="div"
-            customStyle={codeTheme.pre}
-            codeTagProps={{ style: codeTheme.code }}
-            {...props}
-          >
-            {codeStr}
-          </SyntaxHighlighter>
+          {renderCode(lang, codeStr, props)}
         </Box>
       ) : (
         <code className={className} {...props}>{children}</code>
       );
+    },
+    // <div class="code-tabs"> around 2+ fenced blocks: one example in several languages.
+    div({ node, className, children, ...props }) {
+      const blocks = isCodeTabsGroup(className) ? codeBlocksFromHast(node) : null;
+      if (blocks) return <CodeTabs blocks={blocks} renderCode={renderCode} />;
+      return <div className={className} {...props}>{children}</div>;
     },
     a({ href, children, ...props }) {
       // Links to other tutorials (e.g. the ShopNorth Journey's "next chapter") navigate inside the app.
@@ -199,7 +213,7 @@ const MarkdownViewer = memo(function MarkdownViewer({ content, onNavigate }) {
       }
       return <a href={href} target="_blank" rel="noopener noreferrer" {...props}>{children}</a>;
     },
-  }), [codeTheme, onNavigate]);
+  }), [renderCode, onNavigate]);
 
   return (
     <Box sx={rootSx}>
