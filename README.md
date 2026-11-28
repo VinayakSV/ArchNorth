@@ -107,6 +107,7 @@ Open `http://localhost:5173/ArchNorth/` in your browser.
 ### Build for Production
 
 ```bash
+npm test          # Unit tests (Node's built-in test runner)
 npm run build     # Output in dist/
 npm run preview   # Preview the production build locally
 ```
@@ -274,6 +275,8 @@ CONTENT RULES (Non-Negotiable)
 ✅ DO:
 - Use real-world scenarios (e-commerce, payment, social media, banking)
 - Show code in Java (primary), with SQL/bash/config where relevant
+- For a Python version, put the Java and Python blocks inside <div class="code-tabs"> (Java first,
+  blank lines around each block); readers pick a tab once and every lesson remembers it
 - Explain trade-offs, not just "how" — always answer "when" and "why not"
 - Make it simple enough for anyone to understand, yet detailed enough to impress
 - Use ❌/✅ markers for wrong/right approaches
@@ -561,7 +564,7 @@ ArchNorth was designed, curated, and directed by **[VinayakSV](https://github.co
 
 ## 🔒 Privacy
 
-- Notes and the theme choice are stored only in the visitor's browser (localStorage). Nothing is sent to a server.
+- Notes, the theme choice and the code language (such as Java or Python) are stored only in the visitor's browser (localStorage). Nothing is sent to a server.
 - A service worker caches the site's files for offline use. It stores no personal data.
 - Fonts (Inter, Fira Code) are bundled with the site, so pages never contact Google Fonts.
 - Google Analytics 4 runs in consent mode with storage denied: no analytics or advertising cookies, but Google still receives cookieless page-view pings (IP address, browser details).

@@ -632,7 +632,7 @@ const tutorialRegistry = [
     category: 'AI Engineering',
     subcategory: 'Building with LLMs',
     icon: Code,
-    tags: ['LLM API', 'Spring AI', 'Streaming', 'Tool Use', 'Function Calling', 'Cost'],
+    tags: ['LLM API', 'Spring AI', 'Python', 'FastAPI', 'Streaming', 'Tool Use', 'Function Calling', 'Cost'],
   },
   {
     id: 'rag-deep-dive',

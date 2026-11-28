@@ -13,9 +13,10 @@ npm run dev       # start Vite dev server
 npm run build     # production build to dist/
 npm run preview   # preview the production build
 npm run lint      # eslint .
+npm test          # unit tests: Node's built-in runner on src/**/*.test.js
 ```
 
-There is no test suite/runner configured in this repo. Verify changes with `npm run build` and manual checks in the dev server (`npm run dev`, app served at `/ArchNorth/`).
+`npm test` runs fast unit tests with Node's built-in test runner (no extra dependency): the code-tabs logic, plus a check that every `code-tabs` group in the lessons renders as tabs. There are no component or browser tests, so also verify changes with `npm run build` and manual checks in the dev server (`npm run dev`, app served at `/ArchNorth/`).
 
 Deployment is automatic via `.github/workflows/deploy.yml` on every push to `master` (not `main`) — builds with Node 22 and deploys `dist/` to GitHub Pages.
 
@@ -71,6 +72,8 @@ Section 6 of `aws-start-here` is the service map. Chapters' "☁️ ShopNorth on
 Every tutorial follows a fixed shape: opening analogy (no textbook definitions) → scenario-driven concepts with real-world entities (never Foo/Bar) → mandatory callout boxes → a dedicated "🎯 Interview Corner" section with 3-5 interview questions → optional quick-reference table → closing golden-rule blockquote. Callouts are raw HTML divs (markdown doesn't apply classes), require a blank line after the opening tag, and map to fixed classes styled in `MarkdownViewer.jsx`: `callout-scenario` (purple), `callout-tip` (green), `callout-interview` (red), `callout-info` (blue), `callout-warn` (yellow), and `callout-journey` (orange, ShopNorth Journey only). The full authoring prompt and checklist are in README.md — follow it exactly when writing or editing tutorial content, since `callout-interview` blocks are also parsed programmatically (see below).
 
 Newer tutorials (SQL indexing, core Java, Spring Boot, DSA, Kubernetes, AI Engineering) also add a "🏋️ Practice Assignments" section with 🟢 Low / 🟡 Medium / 🔴 High questions, and a "🛠️ Mini Project" section before the Interview Corner. Answers go in collapsible `<details><summary>Show answer</summary> ... </details>` blocks (styled in `MarkdownViewer.jsx`), which also need blank lines inside for markdown to render. Don't nest `<div>`s inside `callout-interview` blocks: the extraction regex stops at the first `</div>`.
+
+**Java and Python code tabs.** To show one example in several languages, wrap 2+ fenced blocks in `<div class="code-tabs">` … `</div>`, with a blank line after the opening tag and around each block, Java first (it's the default). `MarkdownViewer` renders the group with `CodeTabs`. The reader's pick switches every group on the site and is saved in localStorage (`archnorth-code-lang`); the logic is in `src/lib/codeTabs.js`. A group holding anything else (prose, a single block, two blocks in one language, Mermaid) falls back to plain blocks, and `npm test` fails on it. AI Engineering lessons are getting Python versions of their Java examples: plain official SDK (`anthropic`), FastAPI, and psycopg with pgvector, with the key and model name from `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL`, never in code. Tag a lesson `Python` in the registry once it has them.
 
 ### Rendering pipeline
 
