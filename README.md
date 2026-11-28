@@ -32,7 +32,7 @@ ArchNorth/
 │   ├── components/
 │   │   ├── common/                   # MarkdownViewer, MermaidDiagram, ScrollToTop
 │   │   └── layout/                   # Layout, Header (search), Sidebar (tree nav)
-│   ├── content/                      # Tutorial markdown files (132 tutorials)
+│   ├── content/                      # Tutorial markdown files (133 tutorials)
 │   │   ├── journey/                  # 16 · the ShopNorth Journey (start + 15 chapters)
 │   │   ├── system-design/            # 26 · core concepts, building blocks, classic designs
 │   │   ├── lld/                      # 12 · low-level design

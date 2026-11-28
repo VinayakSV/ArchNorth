@@ -407,6 +407,15 @@ const tutorialRegistry = [
     tags: ['LLD', 'OOP', 'SOLID', 'Design Patterns', 'Framework', 'Thinking'],
   },
   {
+    id: 'solid-principles',
+    title: 'SOLID Principles',
+    description: 'The five design rules applied to a real checkout — one reason to change, plug-in extensions, honest subtypes, small interfaces, ports — and when NOT to apply them',
+    category: 'Low-Level Design',
+    subcategory: 'Foundation',
+    icon: Layers,
+    tags: ['LLD', 'OOP', 'SOLID', 'Clean Code', 'Design Principles', 'Spring'],
+  },
+  {
     id: 'design-parking-lot',
     title: 'Design Parking Lot System',
     description: 'Parking management — spot allocation, pricing, multi-level, vehicle types, real-time availability',

@@ -349,6 +349,8 @@ classDiagram
 | **I**nterface Segregation | Small, focused interfaces | Abstraction | `Worker` interface forces `Robot` to implement `eat()` |
 | **D**ependency Inversion | Depend on abstractions | Abstraction + composition | Service does `new MySqlOrderRepository()` |
 
+For each principle in depth, applied to one real checkout (and when *not* to apply it), see [SOLID Principles](/tutorials/solid-principles).
+
 ### OCP by example — killing the if-else chain
 
 ❌ Before:
@@ -680,6 +682,7 @@ First I'd map its responsibilities — pricing, inventory reservation, payment, 
 
 - `java-equals-hashcode` — overriding `equals` correctly is where OOP meets collections
 - `lld-thinking-framework` — applying these principles to full LLD problems
+- `solid-principles` — each SOLID principle in depth, applied to a real checkout
 - `spring-beans-di` — composition and DIP, the Spring way
 
 > **Inheritance answers "what is it?"; composition answers "what can it do?". Most real systems care about the second question.**

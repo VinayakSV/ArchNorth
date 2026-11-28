@@ -287,6 +287,8 @@ private void movePlayer(Player player, int steps) {
 
 ## 5. SOLID Principles Applied
 
+New to SOLID? [SOLID Principles](/tutorials/solid-principles) explains each one with a full worked example.
+
 | Principle | How |
 |-----------|-----|
 | **S** | Board manages jumps, Game manages turns, Dice manages randomness |

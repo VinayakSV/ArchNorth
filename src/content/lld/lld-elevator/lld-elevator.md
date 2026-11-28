@@ -355,6 +355,8 @@ private final ConcurrentSkipListSet<Integer> downStops = new ConcurrentSkipListS
 
 ## 8. SOLID Principles Applied
 
+New to SOLID? [SOLID Principles](/tutorials/solid-principles) explains each one with a full worked example.
+
 | Principle | How it's applied |
 |-----------|-----------------|
 | **S** — Single Responsibility | Elevator handles movement, Controller handles scheduling, Strategy handles algorithm |

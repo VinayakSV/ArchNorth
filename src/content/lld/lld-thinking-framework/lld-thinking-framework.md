@@ -249,7 +249,7 @@ flowchart TB
 
 ## Step 5: Apply SOLID — The Quality Check
 
-After you have your classes and relationships, run the SOLID checklist:
+After you have your classes and relationships, run the SOLID checklist. This is the 2-minute interview version; for each principle in depth, with ShopNorth's checkout refactored step by step, see [SOLID Principles](/tutorials/solid-principles).
 
 ### S — Single Responsibility
 

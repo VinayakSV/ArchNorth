@@ -449,7 +449,10 @@ Maintainability:
   □ Naming is clear and consistent?
   □ No code duplication?
   □ Methods < 30 lines (ideally)?
-  □ Classes have single responsibility?
+  □ Classes have single responsibility (one team/reason to change)?
+  □ New variants added as new classes, not new else-if branches?
+  □ No implementation throws UnsupportedOperationException for an interface method?
+  □ Domain code doesn't new up database/HTTP clients (depends on interfaces)?
 
 Testing:
   □ Unit tests cover happy + error paths?
@@ -466,6 +469,8 @@ Testing:
 ---
 
 ## 7. SOLID Principles — Applied Practically
+
+This section is the code-review view: what each violation looks like in a pull request, and the fix. For the full explanation, with one ShopNorth checkout refactored step by step and when *not* to apply each principle, see [SOLID Principles](/tutorials/solid-principles).
 
 ### Single Responsibility (S)
 
@@ -546,6 +551,44 @@ public class PaymentProcessor {
     }
 }
 ```
+
+### Liskov Substitution (L)
+
+```java
+// ❌ Fits the interface, breaks its promise: code written against RefundablePayment crashes on COD
+public interface RefundablePayment { RefundResult refund(String paymentId, Money amount); }
+
+public class CashOnDeliveryHandler implements PaymentHandler, RefundablePayment {
+    public RefundResult refund(String paymentId, Money amount) {
+        throw new UnsupportedOperationException("COD can't refund to source");
+    }
+}
+
+// ✅ Implement only what you can honor; COD refunds go through a separate bank-transfer flow
+public class CashOnDeliveryHandler implements PaymentHandler { ... }
+```
+
+Review rule: an implementation that throws `UnsupportedOperationException`, or a caller that checks `instanceof` to avoid calling a method, is a Liskov smell. Split the capability into its own interface.
+
+### Interface Segregation (I)
+
+```java
+// ❌ One fat interface: checkout depends on stock admin and reporting methods it never calls
+public interface InventoryService {
+    ReservationResult reserve(UUID orderId, List<OrderItem> items, Duration hold);
+    void adjustStock(String sku, int delta, String reason);
+    ImportReport importStockCsv(InputStream csv);
+    List<LowStockAlert> lowStockReport(int threshold);
+}
+
+// ✅ Client-shaped interfaces; one adapter class may implement all of them
+public interface InventoryPort      { ReservationResult reserve(UUID orderId, List<OrderItem> items, Duration hold); }
+public interface StockAdminPort     { void adjustStock(String sku, int delta, String reason);
+                                      ImportReport importStockCsv(InputStream csv); }
+public interface StockReportingPort { List<LowStockAlert> lowStockReport(int threshold); }
+```
+
+Review rule: if a test fake must implement methods the code under test never calls, the interface is too wide.
 
 ### Dependency Inversion (D)
 

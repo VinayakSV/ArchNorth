@@ -348,6 +348,8 @@ In Chapter 5, Spring provides real implementations (JPA repository, HTTP clients
 | Interface Segregation | Small ports (`CatalogPort`, `InventoryPort`) instead of one giant client |
 | Dependency Inversion | The domain depends on ports; Spring adapters plug in from outside |
 
+Each principle is explained in depth, using this same checkout code and including when *not* to apply it, in [SOLID Principles](/tutorials/solid-principles).
+
 ## 🏢 Real-World Scenarios
 
 <div class="callout-scenario">
@@ -367,6 +369,7 @@ In Chapter 5, Spring provides real implementations (JPA repository, HTTP clients
 | Topic | What you'll learn | How ShopNorth used it here |
 |-------|-------------------|----------------------------|
 | [How to Think in LLD](/tutorials/lld-thinking-framework) | The 7-step LLD framework | Nouns/verbs, patterns, SOLID check |
+| [SOLID Principles](/tutorials/solid-principles) | Each principle through one real refactoring, and when not to apply it | The SOLID check on this chapter's checkout |
 | [OOP — The Four Pillars](/tutorials/java-oop) | Encapsulation, polymorphism, composition | No setters on `Order`; rules as polymorphic classes |
 | [equals(), hashCode() & Immutability](/tutorials/java-equals-hashcode) | Value objects, immutability | `Money` as an immutable record |
 | [Java 17 — All Features](/tutorials/java17-features) | Records, sealed types, switch patterns | Records for `Money`, `Adjustment`, `PricingContext` |

@@ -656,6 +656,7 @@ Since Boot 2.6, circular references are prohibited by default, and with construc
 - `spring-boot-fundamentals` — how auto-configuration registers beans for you
 - `spring-transactional` — proxies in action (and the self-invocation trap)
 - `java-oop` — composition and DIP, the principles behind DI
+- `solid-principles` — the design principles DI makes cheap, including DI vs DIP
 
 > **Spring doesn't make your design good; it makes your design visible. A constructor with nine parameters, a cycle at startup — those are the container telling you the truth.**
 
