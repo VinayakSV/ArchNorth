@@ -75,7 +75,7 @@ These terms are often confused. Understanding the distinction is foundational.
 
 | Concept | Question it answers | Example |
 |---------|--------------------|---------| 
-| **Authentication** | *Who are you?* | You log in with your email + password. The system verifies you are indeed `vinayak@example.com`. |
+| **Authentication** | *Who are you?* | You log in with your email + password. The system verifies you are indeed `aarav.mehta@example.com`. |
 | **Authorization** | *What are you allowed to do?* | You are logged in. But can you access `/admin/reports`? Only if you have the `ADMIN` role. |
 
 ```
@@ -131,7 +131,7 @@ Before OAuth, if you wanted to use "Login with Google" on your app, you'd have t
 
 **Authorization Code** — A temporary, one-time-use code returned after the user authenticates. Your app exchanges it for tokens. Designed so tokens never travel through the browser's URL bar.
 
-**Scope** — What the token permits. `openid profile email` means the token grants access to the user's OpenID identity, profile data, and email. You can define custom scopes for your API (e.g., `read:flights`, `write:reports`).
+**Scope** — What the token permits. `openid profile email` means the token grants access to the user's OpenID identity, profile data, and email. You can define custom scopes for your API (e.g., `read:orders`, `refund:orders`).
 
 **Client ID / Client Secret** — Credentials for your *application* (not the user). The client ID is public. The client secret is private — only server-side apps can keep it secret. SPAs and mobile apps cannot.
 
@@ -191,8 +191,8 @@ The ID Token is a JWT issued alongside the access token. It is **for your applic
   "aud": "your-app-client-id",
   "exp": 1717000000,
   "iat": 1716996400,
-  "name": "Vinayak S",
-  "email": "vinayak@example.com",
+  "name": "Aarav Mehta",
+  "email": "aarav.mehta@example.com",
   "picture": "https://lh3.googleusercontent.com/...",
   "email_verified": true
 }
@@ -209,9 +209,8 @@ The access token is **for your API** (the resource server). Your API validates i
   "aud": "https://api.yourapp.com",
   "exp": 1717000000,
   "iat": 1716996400,
-  "scope": "openid profile email read:flights",
-  "https://yourapp.com/roles": ["AIRLINE_ADMIN", "FLEET_VIEWER"],
-  "https://yourapp.com/tenant": "acme-airlines"
+  "scope": "openid profile email read:orders:any",
+  "https://yourapp.com/roles": ["support"]
 }
 ```
 
@@ -409,14 +408,14 @@ Each user in Auth0 has a unique `user_id` with format `{provider}|{id}`:
 Database user:     auth0|64f1a2b3c4d5e6f789
 Google user:       google-oauth2|112233445566778899
 GitHub user:       github|12345678
-SAML enterprise:   samlp|yourcompany|vinayak@yourcompany.com
+SAML enterprise:   samlp|acme-electronics|neha@acme.example
 ```
 
 **Account Linking** — If a user signs up with Google and later with email/password using the same email, Auth0 can merge those into one user with two linked identities.
 
 ### Organizations
 
-Organizations allow you to model B2B multi-tenancy natively in Auth0. Each customer company (e.g., "Acme Airlines", "Delta Corp") is an Organization. Users can belong to one or more organizations and have different roles per organization.
+Organizations allow you to model B2B multi-tenancy natively in Auth0. Each customer company is an Organization. If ShopNorth opens the marketplace that Chapter 1 parked for later, each seller company (e.g., "Acme Electronics", "Globex Home") becomes one. Users can belong to one or more organizations and have different roles per organization.
 
 More on this in [§17](#17-organizations).
 
@@ -577,28 +576,32 @@ Role-Based Access Control in Auth0 works in three layers: Roles defined in Auth0
 
 ### Setting Up RBAC
 
+ShopNorth's back office ([Chapter 7](/tutorials/journey-07-security)) is a good example: support agents, refunds, and price changes need different permissions.
+
 **Step 1: Define Permissions on your API in Auth0 Dashboard**
 
 ```
 API: https://api.yourapp.com
 Permissions:
-  read:flights    → Read flight data
-  write:reports   → Create and update reports
-  admin:users     → Manage user accounts
+  read:orders:any  → Look up any customer's order
+  refund:orders    → Issue a refund
+  write:prices     → Change product prices
 ```
 
 **Step 2: Create Roles**
 
 ```
-Role: VIEWER
-  Permissions: read:flights
+Role: support
+  Permissions: read:orders:any
 
-Role: ANALYST
-  Permissions: read:flights, write:reports
+Role: support-lead
+  Permissions: read:orders:any, refund:orders
 
-Role: ADMIN
-  Permissions: read:flights, write:reports, admin:users
+Role: price-admin
+  Permissions: write:prices
 ```
+
+Roles don't have to be supersets of each other. Nobody gets every permission by default: a support lead can refund an order but can't change a price.
 
 **Step 3: Assign Roles to Users**
 
@@ -612,8 +615,8 @@ Turn on "Enable RBAC" and "Add Permissions in the Access Token" in your API sett
 ```json
 {
   "sub": "auth0|abc123",
-  "permissions": ["read:flights", "write:reports"],
-  "https://yourapp.com/roles": ["ANALYST"]
+  "permissions": ["read:orders:any", "refund:orders"],
+  "https://yourapp.com/roles": ["support-lead"]
 }
 ```
 
@@ -691,7 +694,7 @@ public class SecurityConfig {
 
 ### Extracting Permissions from Auth0 JWT
 
-Auth0 puts permissions in the `permissions` claim (array of strings like `"read:flights"`). Spring Security expects `GrantedAuthority` objects. You need a converter:
+Auth0 puts permissions in the `permissions` claim (array of strings like `"refund:orders"`). Spring Security expects `GrantedAuthority` objects. You need a converter:
 
 ```java
 public class Auth0PermissionsConverter implements Converter<Jwt, Collection<GrantedAuthority>> {
@@ -706,7 +709,7 @@ public class Auth0PermissionsConverter implements Converter<Jwt, Collection<Gran
 
         return permissions.stream()
             .map(permission -> new SimpleGrantedAuthority(permission))
-            // Auth0 permissions are like "read:flights" — no ROLE_ prefix needed
+            // Auth0 permissions are like "refund:orders" — no ROLE_ prefix needed
             .collect(Collectors.toList());
     }
 }
@@ -716,26 +719,26 @@ public class Auth0PermissionsConverter implements Converter<Jwt, Collection<Gran
 
 ```java
 @RestController
-@RequestMapping("/api/flights")
-public class FlightController {
+@RequestMapping("/api/admin")
+public class BackOfficeController {
 
-    @GetMapping
-    @PreAuthorize("hasAuthority('read:flights')")
-    public List<Flight> getFlights() {
-        // only accessible with read:flights permission
-        return flightService.findAll();
+    @GetMapping("/orders/{id}")
+    @PreAuthorize("hasAuthority('read:orders:any')")
+    public OrderView getOrder(@PathVariable String id) {
+        // only accessible with read:orders:any permission (support agents)
+        return orderService.findById(id);
     }
 
-    @PostMapping("/reports")
-    @PreAuthorize("hasAuthority('write:reports')")
-    public Report createReport(@RequestBody ReportRequest request) {
-        return reportService.create(request);
+    @PostMapping("/orders/{id}/refunds")
+    @PreAuthorize("hasAuthority('refund:orders')")
+    public Refund refund(@PathVariable String id, @RequestBody RefundRequest request) {
+        return refundService.refund(id, request);
     }
 
-    @DeleteMapping("/{id}")
-    @PreAuthorize("hasAuthority('admin:users')")
-    public void deleteUser(@PathVariable String id) {
-        userService.delete(id);
+    @PutMapping("/products/{sku}/price")
+    @PreAuthorize("hasAuthority('write:prices')")
+    public void changePrice(@PathVariable String sku, @RequestBody PriceChange change) {
+        pricingService.changePrice(sku, change);
     }
 }
 ```
@@ -744,19 +747,19 @@ public class FlightController {
 
 ```java
 @Service
-public class FlightService {
+public class OrderQueryService {
 
-    public List<Flight> getFlightsForCurrentUser() {
+    public List<OrderSummary> getMyOrders() {
         // Get the JWT from SecurityContext
         JwtAuthenticationToken auth =
             (JwtAuthenticationToken) SecurityContextHolder.getContext().getAuthentication();
 
         Jwt jwt = auth.getToken();
         String userId = jwt.getSubject();                    // "auth0|abc123"
-        String tenant = jwt.getClaimAsString("https://yourapp.com/tenant");
-        List<String> permissions = jwt.getClaimAsStringList("permissions");
 
-        return flightRepository.findByTenantAndUserId(tenant, userId);
+        // Object-level authorization: whose orders to load comes from the verified token,
+        // never from a request parameter the caller could change
+        return orderRepository.findByCustomerId(userId);
     }
 }
 ```
@@ -807,7 +810,7 @@ root.render(
     authorizationParams={{
       redirect_uri: window.location.origin,
       audience: "https://api.yourapp.com",   // CRITICAL — requests JWT access token
-      scope: "openid profile email read:flights"
+      scope: "openid profile email"           // ShopNorth's admin app also asks for read:orders:any
     }}
   >
     <App />
@@ -848,32 +851,32 @@ function Navbar() {
 ```jsx
 import { useAuth0 } from '@auth0/auth0-react';
 
-function FlightsList() {
+function MyOrders() {
   const { getAccessTokenSilently } = useAuth0();
-  const [flights, setFlights] = useState([]);
+  const [orders, setOrders] = useState([]);
 
   useEffect(() => {
-    const fetchFlights = async () => {
+    const fetchOrders = async () => {
       try {
         // getAccessTokenSilently: returns cached token or silently refreshes
         const token = await getAccessTokenSilently();
 
-        const response = await fetch('https://api.yourapp.com/api/flights', {
+        const response = await fetch('https://api.yourapp.com/api/orders', {
           headers: {
             Authorization: `Bearer ${token}`,
           },
         });
         const data = await response.json();
-        setFlights(data);
+        setOrders(data);
       } catch (error) {
         console.error(error);
       }
     };
 
-    fetchFlights();
+    fetchOrders();
   }, [getAccessTokenSilently]);
 
-  return <ul>{flights.map(f => <li key={f.id}>{f.name}</li>)}</ul>;
+  return <ul>{orders.map(o => <li key={o.id}>{o.id} · {o.status}</li>)}</ul>;
 }
 ```
 
@@ -919,7 +922,7 @@ The user never sees a login prompt during silent refresh (assuming the Auth0 ses
 
 ## 12. Machine-to-Machine (M2M)
 
-When a backend service, cron job, or script needs to call another protected API — no user is involved. Use the Client Credentials flow.
+When a backend service, cron job, or script needs to call another protected API — no user is involved. Use the Client Credentials flow. ShopNorth's nightly sales report (the `shopnorth-jobs` application from Chapter 7) works this way.
 
 ### Auth0 Setup
 
@@ -931,24 +934,24 @@ When a backend service, cron job, or script needs to call another protected API 
 
 ```java
 @Component
-public class FleetDataClient {
+public class OrderExportClient {
 
     private final RestClient restClient;
     private final TokenProvider tokenProvider;
 
-    public FleetDataClient(RestClient.Builder builder, TokenProvider tokenProvider) {
-        this.restClient = builder.baseUrl("https://api.fleetdata.internal").build();
+    public OrderExportClient(RestClient.Builder builder, TokenProvider tokenProvider) {
+        this.restClient = builder.baseUrl("https://orders.shopnorth.internal").build();
         this.tokenProvider = tokenProvider;
     }
 
-    public List<Aircraft> getAircraft(String airlineCode) {
+    public List<OrderExportRow> getOrdersForDay(LocalDate day) {
         String token = tokenProvider.getToken();
 
         return restClient.get()
-            .uri("/aircraft?airline={code}", airlineCode)
+            .uri("/internal/orders/export?date={day}", day)
             .header("Authorization", "Bearer " + token)
             .retrieve()
-            .body(new ParameterizedTypeReference<List<Aircraft>>() {});
+            .body(new ParameterizedTypeReference<List<OrderExportRow>>() {});
     }
 }
 
@@ -1055,7 +1058,7 @@ flowchart LR
 
 ## 14. Use Case: Medium Multi-Tenant SaaS
 
-**Scenario:** A SaaS platform serving 50 companies. Each company has its own users, roles, and data. Some companies want SSO with their corporate IdP. You need strict tenant isolation.
+**Scenario:** ShopNorth opens the marketplace that Chapter 1 parked for later: a **Seller Hub** where 50 seller companies manage their own products, orders, and payouts. Each seller has its own staff, roles, and data. Some big sellers want SSO with their corporate IdP. One seller must never see another seller's orders, so you need strict tenant isolation.
 
 ### Key Design Decision: Auth0 Organizations
 
@@ -1063,14 +1066,14 @@ Auth0 Organizations let you model each customer as a separate entity:
 
 ```
 Auth0 Organizations:
-  org_acmeairlines → Acme Airlines users + roles
-  org_deltacorp    → Delta Corp users + roles
-  org_skyway       → SkyWay Ltd users + roles
+  org_acme    → Acme Electronics staff + roles
+  org_globex  → Globex Home staff + roles
+  org_initech → Initech Kitchenware staff + roles
 ```
 
 Each organization can have its own:
 - Login page branding (logo, colors)
-- Connections (Acme Airlines might use SAML with their corporate AD)
+- Connections (Acme Electronics might use SAML with their corporate Microsoft Entra ID)
 - Roles and role assignments per member
 
 ### Token with Organization Context
@@ -1080,42 +1083,42 @@ When a user logs in via an organization, the token includes an `org_id` claim:
 ```json
 {
   "sub": "auth0|abc123",
-  "org_id": "org_acmeairlines",
-  "https://yourapp.com/org_name": "Acme Airlines",
-  "permissions": ["read:flights", "write:reports"]
+  "org_id": "org_acme",
+  "https://yourapp.com/org_name": "Acme Electronics",
+  "permissions": ["read:orders", "write:catalog"]
 }
 ```
 
 Your API extracts `org_id` and uses it for data isolation:
 
 ```java
-@GetMapping("/reports")
-@PreAuthorize("hasAuthority('read:reports')")
-public List<Report> getReports() {
+@GetMapping("/orders")
+@PreAuthorize("hasAuthority('read:orders')")
+public List<SellerOrder> getOrders() {
     JwtAuthenticationToken auth =
         (JwtAuthenticationToken) SecurityContextHolder.getContext().getAuthentication();
 
     String orgId = auth.getToken().getClaimAsString("org_id");
-    // All queries are tenant-scoped
-    return reportRepository.findByOrganizationId(orgId);
+    // All queries are tenant-scoped: a seller only ever sees its own orders
+    return sellerOrderRepository.findBySellerOrgId(orgId);
 }
 ```
 
 ### Handling Enterprise SSO
 
-When a customer company wants to use their corporate IdP (e.g., Azure AD, Okta):
+When a seller company wants to use their corporate IdP (e.g., Microsoft Entra ID, formerly Azure AD, or Okta):
 
 ```
-1. In Auth0 Dashboard → Organizations → Acme Airlines → Connections
-2. Add Enterprise Connection: "Acme Airlines Azure AD"
+1. In Auth0 Dashboard → Organizations → Acme Electronics → Connections
+2. Add Enterprise Connection: "Acme Electronics Entra ID"
    Type: OIDC (or SAML 2.0 if older IdP)
-   Configure: Client ID + Secret from Azure AD app registration
-   
+   Configure: Client ID + Secret from the Entra ID app registration
+
 3. Login flow:
-   User visits your SaaS → enters email → Auth0 detects @acmeairlines.com domain
-   → Redirects to Acme Airlines Azure AD
+   Seller staff visit the Seller Hub → enter email → Auth0 detects the @acme.example domain
+   → Redirects to Acme Electronics' Entra ID
    → User authenticates with corporate credentials
-   → Azure AD issues SAML assertion / OIDC token to Auth0
+   → Entra ID issues SAML assertion / OIDC token to Auth0
    → Auth0 maps to internal user → issues your app's JWT
    → User is logged in
 ```
@@ -1126,27 +1129,27 @@ From your application's perspective — the token looks exactly the same regardl
 
 ```mermaid
 flowchart TB
-    subgraph Customers
-        ACME[Acme Airlines Browser]
-        DELTA[Delta Corp Browser]
-        SKYWAY[SkyWay App]
+    subgraph Sellers
+        ACME[Acme Electronics Browser]
+        GLOBEX[Globex Home Browser]
+        INITECH[Initech Kitchenware App]
     end
 
     subgraph Auth0 Tenant
-        ORG_A[org: acme-airlines\nSAML → Azure AD]
-        ORG_D[org: delta-corp\nDatabase connection]
-        ORG_S[org: skyway\nGoogle SSO]
+        ORG_A[org: acme\nSAML → Entra ID]
+        ORG_G[org: globex\nDatabase connection]
+        ORG_I[org: initech\nGoogle SSO]
     end
 
-    subgraph Your Platform
+    subgraph Seller Hub
         API[Spring Boot API]
         DB[(PostgreSQL - row-level tenant isolation)]
     end
 
     ACME -->|Login| ORG_A
-    DELTA -->|Login| ORG_D
-    SKYWAY -->|Login| ORG_S
-    ORG_A & ORG_D & ORG_S -->|JWT with org_id| API
+    GLOBEX -->|Login| ORG_G
+    INITECH -->|Login| ORG_I
+    ORG_A & ORG_G & ORG_I -->|JWT with org_id| API
     API -->|query WHERE org_id = ?| DB
 ```
 
@@ -1154,7 +1157,7 @@ flowchart TB
 
 ## 15. Use Case: Complex Microservices Platform
 
-**Scenario:** An airline operations platform with 8 microservices, an API Gateway, external partner APIs, and both human users and automated systems.
+**Scenario:** ShopNorth itself ([Chapter 6](/tutorials/journey-06-microservices)): catalog, cart, order, payment, and notification services behind one API gateway, payment and courier partners, and both human users and automated jobs.
 
 ### Token Flow in Microservices
 
@@ -1163,24 +1166,24 @@ sequenceDiagram
     participant SPA as React SPA
     participant GW as API Gateway (Kong/Nginx)
     participant AUTH0 as Auth0
-    participant SVC_A as Flights Service
-    participant SVC_B as Reports Service
-    participant SCHED as Scheduler Job
+    participant SVC_A as Order Service
+    participant SVC_B as Payment Service
+    participant SCHED as Nightly Report Job
 
     Note over SPA,AUTH0: Human user flow
     SPA->>AUTH0: Login (PKCE)
     AUTH0->>SPA: access_token (JWT)
-    SPA->>GW: GET /api/flights Bearer token
+    SPA->>GW: GET /api/orders/{id} Bearer token
     GW->>GW: Validate JWT (signature + aud + exp)
     GW->>SVC_A: Forward request + token (or decoded claims)
     SVC_A->>SVC_A: Re-validate JWT (defense in depth)
-    SVC_A->>SVC_B: GET /api/reports/flight/{id} Bearer same_token
+    SVC_A->>SVC_B: GET /internal/payments/order/{id} Bearer same_token
     SVC_B->>SVC_B: Validate JWT
 
     Note over SCHED,AUTH0: Machine-to-machine flow
     SCHED->>AUTH0: POST /token client_credentials
     AUTH0->>SCHED: access_token (M2M JWT)
-    SCHED->>GW: POST /api/data-export Bearer m2m_token
+    SCHED->>GW: GET /internal/orders/export Bearer m2m_token
 ```
 
 ### API Gateway — Centralized Token Validation
@@ -1214,20 +1217,20 @@ location /api/ {
 
 ### Token Propagation Between Services
 
-When Flights Service needs to call Reports Service on behalf of the same user, it propagates the original access token:
+When Order Service needs to call Payment Service on behalf of the same user (to show the payment status on the order page), it propagates the original access token:
 
 ```java
 @Service
-public class FlightReportService {
+public class OrderPaymentService {
 
     private final RestClient restClient;
 
-    public ReportSummary getReportForFlight(String flightId, String accessToken) {
+    public PaymentSummary getPaymentForOrder(String orderId, String accessToken) {
         return restClient.get()
-            .uri("/internal/reports/flight/{id}", flightId)
+            .uri("/internal/payments/order/{id}", orderId)
             .header("Authorization", "Bearer " + accessToken)
             .retrieve()
-            .body(ReportSummary.class);
+            .body(PaymentSummary.class);
     }
 }
 ```
@@ -1235,11 +1238,11 @@ public class FlightReportService {
 Extract the token from the incoming request:
 
 ```java
-@GetMapping("/flights/{id}")
-public FlightDetail getFlight(@PathVariable String id,
-                              @RequestHeader("Authorization") String authHeader) {
+@GetMapping("/orders/{id}")
+public OrderDetail getOrder(@PathVariable String id,
+                            @RequestHeader("Authorization") String authHeader) {
     String token = authHeader.substring(7); // strip "Bearer "
-    return flightService.getFlightWithReport(id, token);
+    return orderService.getOrderWithPayment(id, token);
 }
 ```
 
@@ -1249,16 +1252,16 @@ Define granular scopes for internal service calls:
 
 ```
 Permissions in Auth0:
-  read:flights           → Flight data access
-  internal:read:reports  → Internal service access to reports
-  m2m:export-data        → Scheduled export job scope
+  read:orders             → Order data access
+  internal:read:payments  → Internal service access to payments
+  m2m:export-orders       → Nightly report job scope
 ```
 
 M2M applications get `internal:*` or `m2m:*` scopes. Human user tokens get `read:*` scopes. Your services can distinguish human vs machine callers:
 
 ```java
 // Check if caller is a machine or a human
-boolean isMachine = permissions.contains("m2m:export-data");
+boolean isMachine = permissions.contains("m2m:export-orders");
 boolean isHuman = jwt.getClaimAsString("sub").startsWith("auth0|");
 ```
 
@@ -1310,19 +1313,21 @@ exports.onExecutePostLogin = async (event, api) => {
     api.accessToken.setCustomClaim(`${namespace}/org_id`, event.organization.id);
   }
 
-  // 3. Add app-specific metadata from your database (via Management API or a custom endpoint)
-  const userMetadata = event.user.user_metadata;
-  if (userMetadata?.airline_code) {
-    api.accessToken.setCustomClaim(`${namespace}/airline_code`, userMetadata.airline_code);
+  // 3. Add app-specific data, e.g. the warehouse an ops user works in.
+  //    Read it from app_metadata (only your backend can change it), never from
+  //    user_metadata (the user can edit that) when it affects access.
+  const appMetadata = event.user.app_metadata;
+  if (appMetadata?.warehouse_code) {
+    api.accessToken.setCustomClaim(`${namespace}/warehouse_code`, appMetadata.warehouse_code);
   }
 
   // 4. Enforce business rules — block login under certain conditions
-  const allowedDomains = ['acmeairlines.com', 'deltaops.com'];
-  const userEmail = event.user.email;
+  const allowedDomains = ['acme.example', 'globex.example'];
+  const userEmail = event.user.email || '';      // phone-OTP users may have no email
   const domain = userEmail.split('@')[1];
 
-  if (event.client.name === 'Enterprise Portal' && !allowedDomains.includes(domain)) {
-    api.access.deny(`Email domain ${domain} is not authorized for enterprise access.`);
+  if (event.client.name === 'Seller Hub' && !allowedDomains.includes(domain)) {
+    api.access.deny(`Email domain ${domain} is not authorized for Seller Hub access.`);
     return;
   }
 };
@@ -1378,7 +1383,7 @@ Users can log in to your app in the context of a specific organization:
 // In your React app: direct user to org-specific login
 loginWithRedirect({
   authorizationParams: {
-    organization: 'org_acmeairlines'  // Auth0 org ID
+    organization: 'org_acme'  // Auth0 org ID
   }
 });
 ```
@@ -1386,8 +1391,8 @@ loginWithRedirect({
 Or enable org detection by email domain:
 
 ```
-In Auth0 Dashboard → Organizations → Acme Airlines → Connections
-Enable "Login with email domains": acmeairlines.com
+In Auth0 Dashboard → Organizations → Acme Electronics → Connections
+Enable "Login with email domains": acme.example
 → Auth0 auto-detects org from email domain during login
 ```
 
@@ -1396,9 +1401,9 @@ Enable "Login with email domains": acmeairlines.com
 The same user can have different roles in different organizations:
 
 ```
-User: vinayak@contractor.com
-  In org_acmeairlines: role = VIEWER
-  In org_deltaops:     role = ADMIN
+User: neha@catalogpros.example     (an agency that manages listings for two sellers)
+  In org_acme:   role = VIEWER
+  In org_globex: role = CATALOG_EDITOR
 ```
 
 Role assignments are per-organization, so permissions are also scoped to the organization context of the current login.
@@ -1414,7 +1419,7 @@ Authorization: Bearer {management_api_token}
 
 {
   "inviter": { "name": "Acme Admin" },
-  "invitee": { "email": "newpilot@acmeairlines.com" },
+  "invitee": { "email": "new.hire@acme.example" },
   "client_id": "your_app_client_id",
   "roles": ["rol_viewerRoleId"],
   "ttl_sec": 604800   // 7 days
@@ -1493,8 +1498,8 @@ Especially for enterprise apps where you don't want random users signing up:
 ```javascript
 // Post-Login Action: restrict by email domain
 exports.onExecutePostLogin = async (event, api) => {
-  const ALLOWED_DOMAINS = ['acmeairlines.com', 'deltaops.com'];
-  const emailDomain = event.user.email.split('@')[1];
+  const ALLOWED_DOMAINS = ['acme.example', 'globex.example'];
+  const emailDomain = (event.user.email || '').split('@')[1];   // no email (phone login) → denied
 
   if (!ALLOWED_DOMAINS.includes(emailDomain)) {
     api.access.deny('Access restricted to authorized organizations.');
@@ -1788,7 +1793,7 @@ This is a fundamental tension with stateless JWTs. The honest answer is: you can
 
 **Q: "How would you implement multi-tenancy with Auth0?"**
 
-Auth0 Organizations is the native answer for B2B SaaS. Each customer company gets an Organization in Auth0. When a user logs in, they authenticate within the context of their organization — the JWT includes an org_id claim. All my API queries are then scoped to that org_id — no request can ever access another tenant's data because the org_id comes from a cryptographically verified JWT, not a URL parameter the user can manipulate. Organizations also let me give each customer their own SSO connection — Acme Airlines might use Azure AD, Delta Corp uses Google Workspace, a startup uses username/password. From my API's perspective it all looks the same: a JWT with an org_id claim. That's the power of abstracting identity providers through Auth0.
+Auth0 Organizations is the native answer for B2B SaaS. Each customer company gets an Organization in Auth0. When a user logs in, they authenticate within the context of their organization — the JWT includes an org_id claim. All my API queries are then scoped to that org_id — no request can ever access another tenant's data because the org_id comes from a cryptographically verified JWT, not a URL parameter the user can manipulate. Organizations also let me give each customer their own SSO connection — Acme Electronics might use Microsoft Entra ID, Globex Home uses Google Workspace, a small seller uses username/password. From my API's perspective it all looks the same: a JWT with an org_id claim. That's the power of abstracting identity providers through Auth0.
 
 </div>
 
@@ -1796,7 +1801,7 @@ Auth0 Organizations is the native answer for B2B SaaS. Each customer company get
 
 **Q: "What's the difference between an ID Token and an Access Token?"**
 
-They look similar — both are JWTs — but they serve completely different audiences. The ID Token is for your frontend application. It answers 'who just logged in?' and contains the user's profile: name, email, picture, subject ID. Your React app reads the ID Token to display 'Welcome, Vinayak' and knows which user is authenticated. The Access Token is for your API — it's the credential your frontend presents to your backend. It contains the user's permissions and scopes. A critical mistake I see is developers sending the ID Token to their API. You should never do that. The ID Token's audience is your client application, not your API. Your API should only accept and validate access tokens whose audience matches your registered API identifier.
+They look similar — both are JWTs — but they serve completely different audiences. The ID Token is for your frontend application. It answers 'who just logged in?' and contains the user's profile: name, email, picture, subject ID. Your React app reads the ID Token to display 'Welcome, Aarav' and knows which user is authenticated. The Access Token is for your API — it's the credential your frontend presents to your backend. It contains the user's permissions and scopes. A critical mistake I see is developers sending the ID Token to their API. You should never do that. The ID Token's audience is your client application, not your API. Your API should only accept and validate access tokens whose audience matches your registered API identifier.
 
 </div>
 

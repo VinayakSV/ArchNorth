@@ -14,7 +14,7 @@
 
 ## Table of Contents
 
-1. The Airline Crew Analogy
+1. The Restaurant Kitchen Analogy
 2. The Target: What "Production-Ready" Means
 3. Building the Image (Recap)
 4. Health Probes — Liveness, Readiness, Startup
@@ -31,16 +31,16 @@
 
 ---
 
-## 1. The Airline Crew Analogy
+## 1. The Restaurant Kitchen Analogy
 
-A flight crew runs strict checklists:
+A busy restaurant kitchen runs on strict checklists:
 
-- **Before boarding** (startup probe): "Is the aircraft fully prepared?" Nobody boards during fueling — however long fueling takes.
-- **Doors open for boarding** (readiness probe): passengers board only when the crew says "ready". Mid-flight turbulence? Stop serving (not ready), but don't abandon the plane.
-- **Is the pilot conscious?** (liveness probe): if not, the aircraft needs a new pilot — restart.
-- **Landing** (graceful shutdown): stop boarding new passengers first, let everyone on board disembark, then shut down the engines.
+- **Before opening** (startup probe): "Is the kitchen prepped?" Nobody is seated while the ovens heat up and the prep is done — however long that takes.
+- **Doors open** (readiness probe): the host seats guests only when the kitchen says "ready". Swamped during the dinner rush? Stop seating new guests for a while (not ready), but don't close the restaurant.
+- **Is the chef responsive?** (liveness probe): if not, the kitchen needs a new chef — restart.
+- **Closing time** (graceful shutdown): stop seating new guests first, let the seated ones finish their meals, then turn off the stoves.
 
-Confusing these checklists — say, declaring the pilot unconscious because catering is late — is exactly how pods get killed for no reason.
+Confusing these checklists — say, replacing the chef because the vegetable delivery is late — is exactly how pods get killed for no reason.
 
 ---
 

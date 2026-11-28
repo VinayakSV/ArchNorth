@@ -14,7 +14,7 @@
 
 ## Table of Contents
 
-1. The Airline Incident Analogy
+1. The Courier Delivery Analogy
 2. The Exception Hierarchy
 3. Checked vs Unchecked — The Real Debate
 4. try / catch / finally — Semantics and Traps
@@ -30,15 +30,15 @@
 
 ---
 
-## 1. The Airline Incident Analogy
+## 1. The Courier Delivery Analogy
 
-Imagine an airline:
+Imagine the courier company that delivers ShopNorth's parcels:
 
-- **A passenger forgets their passport** — expected, recoverable. The airline has a documented procedure: rebook, notify, refund. That's a **checked exception** — the system *forces* you to plan for it.
-- **A gate agent types the wrong seat number into the system** — a bug in the process. You don't write a recovery plan for every typo; you fix the process. That's an **unchecked (runtime) exception** — a programming error.
-- **The airport loses power** — nothing the gate agent can do. Evacuate and let the people above handle it. That's an **Error** (`OutOfMemoryError`, `StackOverflowError`) — don't try to catch it.
+- **The customer isn't home** — expected, recoverable. The courier has a documented procedure: leave a note, try again tomorrow, return the parcel to the warehouse after three attempts. That's a **checked exception** — the system *forces* you to plan for it.
+- **A packer prints the label with the wrong pincode** — a bug in the process. You don't write a recovery plan for every typo; you fix the process. That's an **unchecked (runtime) exception** — a programming error.
+- **The warehouse loses power** — nothing the packer can do. Stop work and let the people above handle it. That's an **Error** (`OutOfMemoryError`, `StackOverflowError`) — don't try to catch it.
 
-And one rule every airline follows: **when an incident is escalated, the report includes the original incident**, not just "something went wrong". That's **exception chaining**.
+And one rule every courier company follows: **when an incident is escalated, the report includes the original incident**, not just "delivery failed". That's **exception chaining**.
 
 ---
 
@@ -513,7 +513,7 @@ The original leaks the reader if `readLine` throws. `Files.newBufferedReader` al
 
 ### 🟡 Medium — Apply it
 
-**M1.** Design an exception hierarchy for a **flight booking** service with these failures: flight not found, seat already taken, payment declined, payment gateway down, invalid passenger data. Map each to an HTTP status.
+**M1.** Design an exception hierarchy for ShopNorth's **checkout** service with these failures: product not found, item out of stock, payment declined, payment gateway down, invalid delivery address. Map each to an HTTP status.
 
 <details>
 <summary>Show answer</summary>
@@ -521,11 +521,11 @@ The original leaks the reader if `readLine` throws. `Files.newBufferedReader` al
 ```text
 BusinessException (abstract, unchecked, has errorCode)
  ├─ NotFoundException              → 404
- │   └─ FlightNotFoundException
+ │   └─ ProductNotFoundException
  ├─ ConflictException              → 409
- │   └─ SeatUnavailableException
+ │   └─ OutOfStockException
  ├─ ValidationException            → 400 / 422 (with field errors)
- │   └─ InvalidPassengerException
+ │   └─ InvalidAddressException
  └─ PaymentDeclinedException       → 402 (or 422)
 InfrastructureException (unchecked)
  └─ PaymentGatewayUnavailableException → 503 (+ Retry-After), with cause

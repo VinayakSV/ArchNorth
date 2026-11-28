@@ -494,7 +494,7 @@ Configuration in Claude Desktop (`claude_desktop_config.json`):
   "mcpServers": {
     "filesystem": {
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/Users/vinayak/projects"],
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/Users/dev/projects"],
       "env": {}
     },
     "postgres": {
@@ -1266,20 +1266,20 @@ A developer wants Claude Desktop to have access to:
       "args": [
         "-y",
         "@modelcontextprotocol/server-filesystem",
-        "/home/vinayak/projects",
-        "/home/vinayak/documents"
+        "/home/dev/projects",
+        "/home/dev/documents"
       ]
     },
     "postgres": {
       "command": "uvx",
       "args": ["mcp-server-postgres"],
       "env": {
-        "DATABASE_URL": "postgresql://vinayak:password@localhost:5432/myapp"
+        "DATABASE_URL": "postgresql://app_readonly:password@localhost:5432/myapp"
       }
     },
     "git": {
       "command": "uvx",
-      "args": ["mcp-server-git", "--repository", "/home/vinayak/projects/myapp"]
+      "args": ["mcp-server-git", "--repository", "/home/dev/projects/myapp"]
     }
   }
 }
@@ -1294,7 +1294,7 @@ User: "What were the last 5 commits on the main branch?"
   → Claude summarises: "Last 5 commits: feature/auth (2 days ago), fix/login-bug..."
 
 User: "Show me the Spring Security config in my project"
-  → Claude calls filesystem tool: read_file("/home/vinayak/projects/myapp/src/main/java/SecurityConfig.java")
+  → Claude calls filesystem tool: read_file("/home/dev/projects/myapp/src/main/java/SecurityConfig.java")
   → Returns: full file contents
   → Claude analyses the config
 
@@ -1610,7 +1610,7 @@ async def verify_token(token: str) -> dict:
     # Verify via JWKS (same pattern as Spring Security)
     resp = await httpx.get("https://company.auth0.com/.well-known/jwks.json")
     # ... JWT validation ...
-    return {"user_id": "u123", "email": "vinayak@company.com", "permissions": ["jira:read", "db:read"]}
+    return {"user_id": "u123", "email": "dev@example.com", "permissions": ["jira:read", "db:read"]}
 
 @app.post("/mcp/call_tool")
 async def call_tool(request: dict, token = Depends(security)):
@@ -2023,7 +2023,7 @@ With MCP:    Build ONE database MCP server
 
 **Signal 2: The tool is useful beyond your current application**
 
-Your flight-data MCP server (reading airline emissions data) is useful to:
+ShopNorth's order-data MCP server (read-only order and stock lookups) is useful to:
 - Your internal AI assistant
 - Your product team using Claude Desktop for analysis
 - Any future AI tooling you adopt
@@ -2143,36 +2143,39 @@ flowchart TB
 ```java
 // Existing Spring service (unchanged)
 @Service
-public class FlightDataService {
-    public List<Flight> getFlightsForAirline(String airlineCode, LocalDate date) { ... }
-    public EmissionsReport generateEmissionsReport(String airlineCode, DateRange range) { ... }
-    public void updateFlightStatus(Long flightId, FlightStatus status) { ... }
+public class OrderQueryService {
+    public List<OrderSummary> getOrdersForDay(LocalDate date, OrderStatus status) { ... }
+    public SalesReport generateSalesReport(DateRange range) { ... }
+    public void cancelOrder(String orderId, String reason) { ... }
 }
 
 // New MCP server — calls the SAME service, adds no business logic
 @Component
-public class FlightMcpServer {
+public class OrderMcpServer {
 
-    private final FlightDataService flightService;  // inject existing service
+    private final OrderQueryService orderService;  // inject existing service
 
-    public McpTool getFlightsForAirlineTool() {
+    public McpTool getOrdersForDayTool() {
         return McpTool.builder()
-            .name("get_flights")
-            .description("Get all flights for an airline on a specific date. Returns flight number, origin, destination, departure time, status.")
+            .name("get_orders")
+            .description("Get the orders placed on a specific date, optionally only those in one status. Returns order ID, status, payment method, total.")
             .inputSchema(schema -> schema
-                .property("airline_code", "string", "IATA airline code (e.g., 'AA', '6E')")
                 .property("date", "string", "Date in YYYY-MM-DD format")
-                .required("airline_code", "date")
+                .property("status", "string", "Optional order status, e.g. 'PAID' or 'SHIPPED'")
+                .required("date")
             )
             .handler(args -> {
                 LocalDate date = LocalDate.parse(args.get("date").asText());
-                List<Flight> flights = flightService.getFlightsForAirline(  // existing service call
-                    args.get("airline_code").asText(), date
-                );
-                return JsonUtils.toJson(flights);
+                OrderStatus status = args.has("status")
+                    ? OrderStatus.valueOf(args.get("status").asText())
+                    : null;
+                List<OrderSummary> orders = orderService.getOrdersForDay(date, status);  // existing service call
+                return JsonUtils.toJson(orders);
             })
             .build();
     }
+
+    // cancelOrder is deliberately NOT exposed as a tool: read-only first, writes need a human in the loop
 }
 ```
 
@@ -3224,7 +3227,7 @@ When there's one application calling one model with a few fixed functions — di
 
 **Build**
 
-1. Python (official SDK, FastMCP) or TypeScript: an MCP server over the SQL Playground's airline schema loaded into SQLite or PostgreSQL — tools `list_tables`, `describe_table`, `run_readonly_query`; a resource for the schema; a prompt "analyze route performance".
+1. Python (official SDK, FastMCP) or TypeScript: an MCP server over the SQL Playground's ShopNorth schema loaded into SQLite or PostgreSQL — tools `list_tables`, `describe_table`, `run_readonly_query`; a resource for the schema; a prompt "analyze category sales".
 2. Guardrails: read-only database user, statement timeout, row limit, blocked tables, and a structured audit log of every call.
 3. Connect it to Claude Desktop or Claude Code over stdio, and ask analytical questions in natural language.
 4. Add an HTTP transport version with token validation (a static dev token is fine locally; document the OAuth setup for production).

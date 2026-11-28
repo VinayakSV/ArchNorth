@@ -330,26 +330,26 @@ An immutable object's state can't change after construction. `String`, `Integer`
 6. Don't let `this` escape during construction.
 
 ```java
-public final class Itinerary {
-    private final String bookingRef;
-    private final List<String> flightNumbers;
-    private final LocalDate travelDate;          // LocalDate is already immutable
+public final class Shipment {
+    private final String trackingId;
+    private final List<String> skus;
+    private final LocalDate deliveryDate;        // LocalDate is already immutable
 
-    public Itinerary(String bookingRef, List<String> flights, LocalDate date) {
-        this.bookingRef = Objects.requireNonNull(bookingRef);
-        this.flightNumbers = List.copyOf(flights);   // copy in (also rejects nulls)
-        this.travelDate = Objects.requireNonNull(date);
+    public Shipment(String trackingId, List<String> items, LocalDate date) {
+        this.trackingId = Objects.requireNonNull(trackingId);
+        this.skus = List.copyOf(items);          // copy in (also rejects nulls)
+        this.deliveryDate = Objects.requireNonNull(date);
     }
 
-    public List<String> flightNumbers() { return flightNumbers; }  // List.copyOf is unmodifiable
+    public List<String> skus() { return skus; }  // List.copyOf is unmodifiable
 
-    public Itinerary withTravelDate(LocalDate newDate) {           // "wither": new object
-        return new Itinerary(bookingRef, flightNumbers, newDate);
+    public Shipment withDeliveryDate(LocalDate newDate) {   // "wither": rescheduling makes a new object
+        return new Shipment(trackingId, skus, newDate);
     }
 }
 ```
 
-❌ The trap: `this.flightNumbers = Collections.unmodifiableList(flights);` — that's a **view**; if the caller still holds `flights` and modifies it, your "immutable" object changes. `List.copyOf` copies.
+❌ The trap: `this.skus = Collections.unmodifiableList(items);` — that's a **view**; if the caller still holds `items` and modifies it, your "immutable" object changes. `List.copyOf` copies.
 
 <div class="callout-scenario">
 
