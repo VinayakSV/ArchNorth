@@ -8,7 +8,7 @@
 </div>
 <!-- sdlc-stage:end -->
 
-> **Use the SQL Playground above** — all queries run live. Aggregation is where SQL goes from "retrieve data" to "answer business questions."
+> **Use the SQL Playground above** — all queries run live against ShopNorth's database. Aggregation is where SQL goes from "retrieve data" to "answer business questions."
 
 ---
 
@@ -25,23 +25,21 @@
 9. [Aggregate + JOIN Patterns](#9-aggregate-join-patterns)
 10. [Performance Considerations](#10-performance)
 11. [Common Mistakes](#11-common-mistakes)
-12. [Interview Questions](#12-interview-questions)
 
 ---
 
 ## 1. What Aggregation Is
 
-Aggregation collapses many rows into one summary row. Instead of seeing each booking individually, you see "total revenue per airline" — one row per airline.
+Aggregation collapses many rows into one summary row. Instead of seeing each order line individually, you see "revenue per category" — one row per category.
 
 ```
-Individual bookings (86 rows):           Aggregated (5 rows — one per airline):
-booking_id  airline  fare                 airline     bookings  revenue
-──────────  ───────  ────                 ───────     ────────  ───────
-1           AI       85000                Air India    N         X
-2           AI       62000                IndiGo       N         X
-3           6E       3800                 Vistara      N         X
-...                                       Emirates     N         X
-                                         British Air  N         X
+Individual order lines (173 rows):          Aggregated (one row per category):
+order_item_id  category        amount        category              lines  revenue
+─────────────  ────────        ──────        ────────              ─────  ───────
+1              Headphones       7999         Headphones              N      X
+2              Lighting          599         Computer Accessories    N      X
+3              Cookware         1899         Speakers                N      X
+...                                          ...
 ```
 
 The execution order matters:
@@ -58,60 +56,68 @@ FROM → JOIN → WHERE (filter rows) → GROUP BY → HAVING (filter groups) �
 
 ```sql
 SELECT
-    COUNT(*)                           AS total_bookings,        -- count all rows
-    COUNT(checked_in)                  AS rows_with_check_in,    -- count non-NULLs
-    COUNT(DISTINCT passenger_id)       AS unique_passengers,
-    SUM(fare)                          AS total_revenue,
-    AVG(fare)                          AS average_fare,
-    MIN(fare)                          AS cheapest_fare,
-    MAX(fare)                          AS most_expensive_fare,
-    ROUND(SUM(fare) / COUNT(*), 2)     AS custom_avg            -- same as AVG
-FROM bookings
-WHERE status = 'confirmed';
+    COUNT(*)                              AS orders,               -- count all rows: 112
+    COUNT(coupon_code)                    AS orders_with_coupon,   -- count non-NULLs: 21
+    COUNT(DISTINCT customer_id)           AS customers,            -- 25
+    SUM(total_amount)                     AS revenue,
+    AVG(total_amount)                     AS average_order_value,
+    MIN(total_amount)                     AS smallest_order,
+    MAX(total_amount)                     AS largest_order,
+    ROUND(SUM(total_amount) / COUNT(*), 2) AS custom_avg          -- same as AVG
+FROM orders
+WHERE status <> 'CANCELLED';
 ```
 
-**Try this in the playground.** One row back, summarising all confirmed bookings.
+**Try this in the playground.** One row back, summarising all orders that weren't cancelled — revenue of ₹4,68,932.90 and an average order value of about ₹4,187.
 
 ### COUNT variants
 
 ```sql
--- COUNT(*): count all rows, including NULLs
-SELECT COUNT(*) FROM bookings;                    -- 86 (total bookings)
+-- COUNT(*): count all rows, including rows with NULLs
+SELECT COUNT(*) FROM orders;                         -- 117
 
 -- COUNT(column): count non-NULL values only
-SELECT COUNT(checked_in) FROM bookings;           -- counts rows where checked_in IS NOT NULL
+SELECT COUNT(coupon_code) FROM orders;               -- 22: most orders have no coupon
 
 -- COUNT(DISTINCT column): count unique values
-SELECT COUNT(DISTINCT passenger_id) FROM bookings; -- how many distinct passengers booked
+SELECT COUNT(DISTINCT customer_id) FROM orders;      -- 25 customers have ordered
 
 -- COUNT(*) vs COUNT(column) — the difference matters
-SELECT COUNT(*), COUNT(seat) FROM bookings;
--- If some bookings don't have a seat assigned, these differ
+SELECT COUNT(*), COUNT(launched_on) FROM products;   -- 28 vs 26: two launch dates are unknown
 ```
 
 ### SUM, AVG, MIN, MAX
 
 ```sql
+-- postgres
 SELECT
-    SUM(fare)                AS total_fare_collected,
-    AVG(fare)                AS mean_fare,
-    PERCENTILE_CONT(0.5)     -- PostgreSQL: median (not in SQLite)
-      WITHIN GROUP (ORDER BY fare) AS median_fare,
-    MIN(fare)                AS cheapest,
-    MAX(fare)                AS most_expensive,
-    MAX(fare) - MIN(fare)    AS fare_range
-FROM bookings
-WHERE status = 'confirmed';
-
--- In SQLite playground, use ROUND for cleaner display:
-SELECT
-    ROUND(SUM(fare), 0)   AS total_revenue,
-    ROUND(AVG(fare), 0)   AS avg_fare,
-    MIN(fare)             AS min_fare,
-    MAX(fare)             AS max_fare
-FROM bookings
-WHERE status = 'confirmed';
+    SUM(total_amount)                    AS revenue,
+    AVG(total_amount)                    AS mean_order,
+    PERCENTILE_CONT(0.5)                 -- median: PostgreSQL only
+      WITHIN GROUP (ORDER BY total_amount) AS median_order,
+    MIN(total_amount)                    AS smallest,
+    MAX(total_amount)                    AS largest,
+    MAX(total_amount) - MIN(total_amount) AS spread
+FROM orders
+WHERE status <> 'CANCELLED';
 ```
+
+```sql
+-- In the playground, use ROUND for cleaner display:
+SELECT
+    ROUND(SUM(total_amount), 0)   AS revenue,
+    ROUND(AVG(total_amount), 0)   AS avg_order,
+    MIN(total_amount)             AS smallest,
+    MAX(total_amount)             AS largest
+FROM orders
+WHERE status <> 'CANCELLED';
+```
+
+<div class="callout-tip">
+
+**Mean vs median:** a few large orders (a ₹17,999 monitor) pull the average up. When someone asks for the "typical" order, show the median too — PostgreSQL's `PERCENTILE_CONT(0.5)` — or the distribution, not just `AVG`.
+
+</div>
 
 ---
 
@@ -119,113 +125,121 @@ WHERE status = 'confirmed';
 
 `GROUP BY` partitions rows into groups. One aggregate row is returned per group.
 
-### Revenue and bookings by class
+### Orders and revenue by payment method
 
 ```sql
 SELECT
-    class,
-    COUNT(*)          AS booking_count,
-    ROUND(SUM(fare), 0)  AS total_revenue,
-    ROUND(AVG(fare), 0)  AS avg_fare,
-    MIN(fare)            AS cheapest,
-    MAX(fare)            AS most_expensive
-FROM bookings
-WHERE status = 'confirmed'
-GROUP BY class
-ORDER BY total_revenue DESC;
+    payment_method,
+    COUNT(*)                     AS orders,
+    ROUND(SUM(total_amount), 0)  AS revenue,
+    ROUND(AVG(total_amount), 0)  AS avg_order,
+    MIN(total_amount)            AS smallest,
+    MAX(total_amount)            AS largest
+FROM orders
+WHERE status <> 'CANCELLED'
+GROUP BY payment_method
+ORDER BY revenue DESC;
+-- UPI dominates: 67 of 112 orders
 ```
 
-### Revenue by airline (requires JOIN + GROUP BY)
+### Revenue by category (requires JOIN + GROUP BY)
 
 ```sql
 SELECT
-    al.name                  AS airline,
-    al.code,
-    COUNT(b.booking_id)      AS bookings,
-    ROUND(SUM(b.fare), 0)    AS revenue,
-    ROUND(AVG(b.fare), 0)    AS avg_fare
-FROM bookings b
-JOIN flights   f  ON b.flight_id   = f.flight_id
-JOIN routes    r  ON f.route_id    = r.route_id
-JOIN airlines  al ON r.airline_id  = al.airline_id
-WHERE b.status = 'confirmed'
-GROUP BY al.airline_id, al.name, al.code
+    cat.name                         AS category,
+    COUNT(*)                         AS order_lines,
+    SUM(i.quantity)                  AS units,
+    SUM(i.quantity * i.unit_price)   AS revenue
+FROM order_items i
+JOIN orders     o   ON o.order_id      = i.order_id
+JOIN products   p   ON p.product_id    = i.product_id
+JOIN categories cat ON cat.category_id = p.category_id
+WHERE o.status NOT IN ('CANCELLED', 'REFUNDED')
+GROUP BY cat.category_id, cat.name
 ORDER BY revenue DESC;
 ```
 
-### Bookings per passenger, with tier
+### Orders per customer, with tier
 
 ```sql
 SELECT
-    p.first_name || ' ' || p.last_name  AS passenger,
-    p.tier,
-    COUNT(b.booking_id)                  AS total_bookings,
-    ROUND(SUM(b.fare), 0)                AS total_spent,
-    ROUND(AVG(b.fare), 0)                AS avg_fare
-FROM passengers p
-LEFT JOIN bookings b ON b.passenger_id = p.passenger_id
-                     AND b.status = 'confirmed'
-GROUP BY p.passenger_id, p.first_name, p.last_name, p.tier
+    c.first_name || ' ' || c.last_name   AS customer,
+    c.tier,
+    COUNT(o.order_id)                    AS orders,
+    COALESCE(SUM(o.total_amount), 0)     AS total_spent,
+    ROUND(AVG(o.total_amount), 0)        AS avg_order
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.customer_id
+                  AND o.status <> 'CANCELLED'
+GROUP BY c.customer_id, c.first_name, c.last_name, c.tier
 ORDER BY total_spent DESC;
+-- LEFT JOIN keeps the 5 customers with no orders (orders = 0, total_spent = 0)
 ```
 
 ### GROUP BY rule — every non-aggregate column must be in GROUP BY
 
 ```sql
--- BUG: 'name' not in GROUP BY and not aggregated
-SELECT airline_id, name, COUNT(*)
-FROM airlines
-GROUP BY airline_id;  -- ERROR in PostgreSQL (name must be in GROUP BY)
-
--- CORRECT:
-SELECT airline_id, name, COUNT(*)
-FROM airlines
-GROUP BY airline_id, name;
-
--- OR: use MIN/MAX if you know name is functionally dependent on airline_id
--- (PostgreSQL doesn't enforce functional dependencies automatically)
-SELECT airline_id, MIN(name) AS name, COUNT(*)
-FROM airlines
-GROUP BY airline_id;
+-- BUG: 'name' is neither grouped nor aggregated — which product's name should a category row show?
+SELECT category_id, name, COUNT(*) AS products
+FROM products
+GROUP BY category_id;
+-- PostgreSQL: ERROR — column "products.name" must appear in the GROUP BY clause or be used in an aggregate
+-- SQLite: runs, and quietly shows the name of one arbitrary product per category
 ```
+
+```sql
+-- CORRECT: group only by what defines the group; aggregate everything else deliberately
+SELECT category_id, COUNT(*) AS products, MIN(name) AS first_name_alphabetically
+FROM products
+GROUP BY category_id;
+```
+
+(Grouping by a table's primary key is the exception: PostgreSQL then accepts the table's other columns, because they depend on the key.)
 
 <div class="callout-tip">
 
-**PostgreSQL vs SQLite on GROUP BY**: SQLite is lenient — non-aggregated columns not in GROUP BY are allowed (it picks an arbitrary value). PostgreSQL is strict — every non-aggregated column in SELECT must appear in GROUP BY. In interviews, the PostgreSQL behaviour is what you should describe. The strict rule prevents subtle bugs.
+**PostgreSQL vs SQLite on GROUP BY**: SQLite is lenient — non-aggregated columns that aren't in GROUP BY are allowed, and it picks a value from some row of the group. PostgreSQL is strict — every non-aggregated column in SELECT must appear in GROUP BY (or be functionally dependent on a grouped primary key). In interviews, describe the strict rule: it prevents subtle, wrong-but-plausible results.
 
 </div>
 
 ### Group by multiple columns
 
 ```sql
--- Revenue by airline AND booking class (2D grouping)
+-- Revenue by category AND payment method (2D grouping)
 SELECT
-    al.code            AS airline,
-    b.class,
-    COUNT(*)           AS bookings,
-    ROUND(SUM(b.fare), 0) AS revenue
-FROM bookings b
-JOIN flights  f  ON b.flight_id  = f.flight_id
-JOIN routes   r  ON f.route_id   = r.route_id
-JOIN airlines al ON r.airline_id = al.airline_id
-WHERE b.status = 'confirmed'
-GROUP BY al.airline_id, al.code, b.class
-ORDER BY al.code, b.class;
+    cat.name                         AS category,
+    o.payment_method,
+    COUNT(*)                         AS order_lines,
+    SUM(i.quantity * i.unit_price)   AS revenue
+FROM order_items i
+JOIN orders     o   ON o.order_id      = i.order_id
+JOIN products   p   ON p.product_id    = i.product_id
+JOIN categories cat ON cat.category_id = p.category_id
+WHERE o.status <> 'CANCELLED'
+GROUP BY cat.category_id, cat.name, o.payment_method
+ORDER BY category, o.payment_method;
 ```
 
 ### Group by expression
 
 ```sql
--- Bookings by hour of day
+-- Orders by hour of day
 SELECT
-    STRFTIME('%H', booking_date) AS booking_hour,
-    COUNT(*)                      AS bookings
-FROM bookings
-GROUP BY STRFTIME('%H', booking_date)
-ORDER BY booking_hour;
+    STRFTIME('%H', order_date) AS order_hour,
+    COUNT(*)                   AS orders
+FROM orders
+GROUP BY STRFTIME('%H', order_date)
+ORDER BY order_hour;
+-- Hour 20 stands out: 32 orders, almost all from the 8 PM sale start
+```
 
+```sql
+-- postgres
 -- PostgreSQL equivalent:
--- GROUP BY EXTRACT(hour FROM booking_date)
+SELECT EXTRACT(hour FROM order_date) AS order_hour, COUNT(*)
+FROM orders
+GROUP BY 1
+ORDER BY 1;
 ```
 
 ---
@@ -235,54 +249,55 @@ ORDER BY booking_hour;
 `WHERE` filters rows before aggregation. `HAVING` filters groups after aggregation.
 
 ```sql
--- Airlines with total confirmed revenue > 100,000
+-- Categories with more than ₹50,000 of sales
 SELECT
-    al.name,
-    COUNT(b.booking_id)      AS bookings,
-    ROUND(SUM(b.fare), 0)    AS total_revenue
-FROM bookings b
-JOIN flights   f  ON b.flight_id  = f.flight_id
-JOIN routes    r  ON f.route_id   = r.route_id
-JOIN airlines  al ON r.airline_id = al.airline_id
-WHERE b.status = 'confirmed'               -- filter rows first (before aggregation)
-GROUP BY al.airline_id, al.name
-HAVING SUM(b.fare) > 100000               -- filter groups after aggregation
-ORDER BY total_revenue DESC;
+    cat.name                         AS category,
+    COUNT(*)                         AS order_lines,
+    SUM(i.quantity * i.unit_price)   AS revenue
+FROM order_items i
+JOIN orders     o   ON o.order_id      = i.order_id
+JOIN products   p   ON p.product_id    = i.product_id
+JOIN categories cat ON cat.category_id = p.category_id
+WHERE o.status NOT IN ('CANCELLED', 'REFUNDED')   -- filter rows first (before aggregation)
+GROUP BY cat.category_id, cat.name
+HAVING SUM(i.quantity * i.unit_price) > 50000      -- filter groups after aggregation
+ORDER BY revenue DESC;
+-- Headphones, Computer Accessories, Speakers
 ```
 
-### Passengers who booked more than 2 flights
+### Customers with more than 6 orders
 
 ```sql
 SELECT
-    p.first_name || ' ' || p.last_name AS passenger,
-    p.tier,
-    COUNT(b.booking_id)                 AS booking_count,
-    ROUND(SUM(b.fare), 0)               AS total_spent
-FROM passengers p
-JOIN bookings b ON b.passenger_id = p.passenger_id
-WHERE b.status = 'confirmed'
-GROUP BY p.passenger_id, p.first_name, p.last_name, p.tier
-HAVING COUNT(b.booking_id) > 2
-ORDER BY booking_count DESC;
+    c.first_name || ' ' || c.last_name AS customer,
+    c.tier,
+    COUNT(o.order_id)                  AS orders,
+    ROUND(SUM(o.total_amount), 0)      AS total_spent
+FROM customers c
+JOIN orders o ON o.customer_id = c.customer_id
+WHERE o.status <> 'CANCELLED'
+GROUP BY c.customer_id, c.first_name, c.last_name, c.tier
+HAVING COUNT(o.order_id) > 6
+ORDER BY orders DESC;
 ```
 
 ### HAVING with multiple conditions
 
 ```sql
 SELECT
-    class,
-    COUNT(*)           AS bookings,
-    ROUND(AVG(fare), 0) AS avg_fare
-FROM bookings
-WHERE status = 'confirmed'
-GROUP BY class
-HAVING COUNT(*) > 10               -- at least 10 bookings
-   AND AVG(fare) > 5000;           -- and average fare over 5000
+    payment_method,
+    COUNT(*)                     AS orders,
+    ROUND(AVG(total_amount), 0)  AS avg_order
+FROM orders
+WHERE status <> 'CANCELLED'
+GROUP BY payment_method
+HAVING COUNT(*) > 10               -- at least 10 orders
+   AND AVG(total_amount) > 4000;   -- and an average above ₹4,000
 ```
 
 <div class="callout-warn">
 
-**Don't use HAVING instead of WHERE for non-aggregate conditions.** `HAVING fare > 5000` works but runs the aggregation first, then filters — wasteful. `WHERE fare > 5000` filters rows before aggregation — always faster. Use WHERE for row-level conditions, HAVING only for conditions involving aggregate functions.
+**Don't use HAVING instead of WHERE for non-aggregate conditions.** `HAVING payment_method = 'UPI'` works but aggregates every group first, then throws most away. `WHERE payment_method = 'UPI'` filters rows before aggregation — always cheaper. Use WHERE for row-level conditions, HAVING only for conditions on aggregate results.
 
 </div>
 
@@ -291,276 +306,264 @@ HAVING COUNT(*) > 10               -- at least 10 bookings
 ## 5. NULL Handling in Aggregates
 
 ```sql
--- Create a query showing NULL behavior
 SELECT
-    COUNT(*)              AS total_rows,
-    COUNT(fare)           AS non_null_fares,
-    COUNT(checked_in)     AS non_null_check_ins,
-    SUM(fare)             AS sum_ignores_null,
-    AVG(fare)             AS avg_ignores_null,
-    -- To include NULLs as 0 in average:
-    SUM(COALESCE(fare, 0)) * 1.0 / COUNT(*) AS avg_treating_null_as_zero
-FROM bookings;
+    COUNT(*)                   AS products,                -- 28
+    COUNT(launched_on)         AS with_launch_date,        -- 26
+    MIN(launched_on)           AS oldest_launch,           -- NULLs are ignored, not "smallest"
+    COUNT(*) - COUNT(launched_on) AS missing_launch_date   -- 2
+FROM products;
+
+SELECT
+    COUNT(*)                              AS orders,
+    COUNT(coupon_code)                    AS with_coupon,
+    AVG(discount)                         AS avg_discount_all_orders,
+    AVG(CASE WHEN coupon_code IS NOT NULL THEN discount END) AS avg_discount_when_coupon_used
+FROM orders;
+-- The CASE without ELSE returns NULL for orders without a coupon, so AVG skips them
 ```
 
-**Key rule**: `COUNT(column)` skips NULLs. `SUM`, `AVG`, `MIN`, `MAX` all skip NULLs. Only `COUNT(*)` includes NULLs.
+**Key rule**: `COUNT(column)` skips NULLs. `SUM`, `AVG`, `MIN`, `MAX` all skip NULLs. Only `COUNT(*)` counts every row.
 
 ```sql
--- Demonstration: cancelled booking with NULL fare
-INSERT INTO bookings VALUES (87, 1, 16, '2025-06-01', NULL, 'economy', NULL, 'cancelled', 0);
+-- An aggregate over zero non-NULL values is NULL, not 0:
+SELECT COUNT(*), COUNT(coupon_code), SUM(discount), MAX(coupon_code)
+FROM orders
+WHERE order_id = -1;          -- no such order
+-- COUNT(*) = 0, COUNT(coupon_code) = 0, SUM(discount) = NULL, MAX(coupon_code) = NULL
 
-SELECT COUNT(*), COUNT(fare), SUM(fare), AVG(fare)
-FROM bookings
-WHERE booking_id = 87;
--- COUNT(*) = 1 (row exists)
--- COUNT(fare) = 0 (fare is NULL)
--- SUM(fare) = NULL (no non-NULL values to sum)
--- AVG(fare) = NULL
-
--- Clean up
-DELETE FROM bookings WHERE booking_id = 87;
+SELECT COALESCE(SUM(discount), 0) AS total_discount   -- wrap SUM when 0 is the right answer
+FROM orders
+WHERE order_id = -1;
 ```
 
 ---
 
 ## 6. FILTER Clause — Conditional Aggregation
 
-`FILTER (WHERE ...)` applies a condition to an aggregate function, aggregating only the rows that match.
+`FILTER (WHERE ...)` applies a condition to one aggregate, so one query can compute many breakdowns. It's standard SQL, supported by PostgreSQL and by SQLite (3.30+), so it runs in the playground.
 
 ```sql
--- Booking counts broken down by status — in ONE query, not multiple
+-- Order counts broken down by status — in ONE query, not six
 SELECT
-    COUNT(*)                                           AS total_bookings,
-    COUNT(*) FILTER (WHERE status = 'confirmed')       AS confirmed,
-    COUNT(*) FILTER (WHERE status = 'cancelled')       AS cancelled,
-    COUNT(*) FILTER (WHERE status = 'refunded')        AS refunded,
-    COUNT(*) FILTER (WHERE checked_in = 1)             AS checked_in,
-    ROUND(SUM(fare) FILTER (WHERE status = 'confirmed'), 0)  AS confirmed_revenue
-FROM bookings;
+    COUNT(*)                                          AS orders,
+    COUNT(*) FILTER (WHERE status = 'DELIVERED')      AS delivered,
+    COUNT(*) FILTER (WHERE status = 'SHIPPED')        AS shipped,
+    COUNT(*) FILTER (WHERE status = 'CANCELLED')      AS cancelled,
+    COUNT(*) FILTER (WHERE status = 'REFUNDED')       AS refunded,
+    COUNT(*) FILTER (WHERE coupon_code = 'DIWALI10')  AS diwali_coupon,
+    ROUND(SUM(total_amount) FILTER (WHERE status = 'DELIVERED'), 0) AS delivered_revenue
+FROM orders;
 ```
 
-**SQLite doesn't support FILTER** — use CASE inside the aggregate:
+**Databases without FILTER (MySQL)** — use CASE inside the aggregate:
 
 ```sql
--- SQLite playground equivalent:
 SELECT
-    COUNT(*)                                                  AS total_bookings,
-    SUM(CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END)    AS confirmed,
-    SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END)    AS cancelled,
-    SUM(CASE WHEN checked_in = 1 THEN 1 ELSE 0 END)          AS checked_in,
-    ROUND(SUM(CASE WHEN status = 'confirmed' THEN fare ELSE 0 END), 0) AS confirmed_revenue
-FROM bookings;
+    COUNT(*)                                                    AS orders,
+    SUM(CASE WHEN status = 'DELIVERED' THEN 1 ELSE 0 END)       AS delivered,
+    SUM(CASE WHEN status = 'CANCELLED' THEN 1 ELSE 0 END)       AS cancelled,
+    ROUND(SUM(CASE WHEN status = 'DELIVERED' THEN total_amount ELSE 0 END), 0) AS delivered_revenue
+FROM orders;
 ```
 
-### Revenue pivot by booking class per airline
+### Revenue pivot: payment methods as columns, one row per category
 
 ```sql
--- PostgreSQL (FILTER version):
 SELECT
-    al.code AS airline,
-    COUNT(*) AS total,
-    SUM(b.fare) FILTER (WHERE b.class = 'economy')  AS economy_revenue,
-    SUM(b.fare) FILTER (WHERE b.class = 'business') AS business_revenue,
-    SUM(b.fare) FILTER (WHERE b.class = 'first')    AS first_revenue
-FROM bookings b
-JOIN flights  f  ON b.flight_id  = f.flight_id
-JOIN routes   r  ON f.route_id   = r.route_id
-JOIN airlines al ON r.airline_id = al.airline_id
-WHERE b.status = 'confirmed'
-GROUP BY al.airline_id, al.code
-ORDER BY al.code;
-
--- SQLite playground:
-SELECT
-    al.code AS airline,
-    COUNT(b.booking_id) AS total,
-    ROUND(SUM(CASE WHEN b.class='economy'  THEN b.fare ELSE 0 END), 0) AS economy_rev,
-    ROUND(SUM(CASE WHEN b.class='business' THEN b.fare ELSE 0 END), 0) AS business_rev,
-    ROUND(SUM(CASE WHEN b.class='first'    THEN b.fare ELSE 0 END), 0) AS first_rev
-FROM bookings b
-JOIN flights  f  ON b.flight_id  = f.flight_id
-JOIN routes   r  ON f.route_id   = r.route_id
-JOIN airlines al ON r.airline_id = al.airline_id
-WHERE b.status = 'confirmed'
-GROUP BY al.airline_id, al.code
-ORDER BY al.code;
+    cat.name AS category,
+    SUM(i.quantity * i.unit_price) FILTER (WHERE o.payment_method = 'UPI')        AS upi,
+    SUM(i.quantity * i.unit_price) FILTER (WHERE o.payment_method = 'CARD')       AS card,
+    SUM(i.quantity * i.unit_price) FILTER (WHERE o.payment_method = 'NETBANKING') AS netbanking,
+    SUM(i.quantity * i.unit_price) FILTER (WHERE o.payment_method = 'COD')        AS cod
+FROM order_items i
+JOIN orders     o   ON o.order_id      = i.order_id
+JOIN products   p   ON p.product_id    = i.product_id
+JOIN categories cat ON cat.category_id = p.category_id
+WHERE o.status <> 'CANCELLED'
+GROUP BY cat.category_id, cat.name
+ORDER BY cat.name;
+-- Empty cells are NULL: no matching rows. Wrap each in COALESCE(…, 0) to show zeros.
 ```
 
 ---
 
 ## 7. STRING_AGG and ARRAY_AGG
 
-These PostgreSQL functions aggregate multiple row values into a single value.
+These functions combine many row values into a single value.
 
 ### STRING_AGG — concatenate row values into a string
 
 ```sql
--- PostgreSQL:
+-- postgres
 SELECT
-    al.name AS airline,
-    STRING_AGG(DISTINCT b.class, ', ' ORDER BY b.class) AS booking_classes,
-    STRING_AGG(DISTINCT f.aircraft, ' / ' ORDER BY f.aircraft) AS aircraft_types
-FROM bookings b
-JOIN flights  f  ON b.flight_id  = f.flight_id
-JOIN routes   r  ON f.route_id   = r.route_id
-JOIN airlines al ON r.airline_id = al.airline_id
-GROUP BY al.airline_id, al.name
-ORDER BY al.name;
+    c.first_name || ' ' || c.last_name                       AS customer,
+    STRING_AGG(DISTINCT cat.name, ', ' ORDER BY cat.name)    AS categories_bought
+FROM orders o
+JOIN customers  c   ON c.customer_id   = o.customer_id
+JOIN order_items i  ON i.order_id      = o.order_id
+JOIN products   p   ON p.product_id    = i.product_id
+JOIN categories cat ON cat.category_id = p.category_id
+GROUP BY c.customer_id, c.first_name, c.last_name
+ORDER BY customer;
+```
 
--- SQLite playground (no STRING_AGG, but GROUP_CONCAT works):
+```sql
+-- SQLite (playground): string_agg exists (3.44+), but DISTINCT aggregates take one argument,
+-- so use group_concat(DISTINCT …), whose separator is a comma
 SELECT
-    al.name AS airline,
-    GROUP_CONCAT(DISTINCT b.class) AS booking_classes
-FROM bookings b
-JOIN flights  f  ON b.flight_id  = f.flight_id
-JOIN routes   r  ON f.route_id   = r.route_id
-JOIN airlines al ON r.airline_id = al.airline_id
-GROUP BY al.airline_id, al.name
-ORDER BY al.name;
+    c.first_name || ' ' || c.last_name   AS customer,
+    GROUP_CONCAT(DISTINCT cat.name)      AS categories_bought
+FROM orders o
+JOIN customers  c   ON c.customer_id   = o.customer_id
+JOIN order_items i  ON i.order_id      = o.order_id
+JOIN products   p   ON p.product_id    = i.product_id
+JOIN categories cat ON cat.category_id = p.category_id
+GROUP BY c.customer_id, c.first_name, c.last_name
+ORDER BY customer;
+
+-- Ordered lists work with string_agg: each customer's payment methods, oldest order first
+SELECT c.first_name,
+       STRING_AGG(o.payment_method, ' > ' ORDER BY o.order_date) AS payment_history
+FROM orders o
+JOIN customers c ON c.customer_id = o.customer_id
+GROUP BY c.customer_id, c.first_name;
 ```
 
 ### ARRAY_AGG — collect values into a PostgreSQL array
 
 ```sql
--- PostgreSQL only:
+-- postgres
 SELECT
-    p.first_name || ' ' || p.last_name   AS passenger,
-    ARRAY_AGG(b.class ORDER BY b.booking_date)    AS booking_classes,
-    ARRAY_AGG(b.fare  ORDER BY b.booking_date)    AS fares_in_order
-FROM passengers p
-JOIN bookings b ON b.passenger_id = p.passenger_id
-WHERE b.status = 'confirmed'
-GROUP BY p.passenger_id, p.first_name, p.last_name
-HAVING COUNT(b.booking_id) > 1
-ORDER BY p.last_name;
+    c.first_name || ' ' || c.last_name                AS customer,
+    ARRAY_AGG(o.order_id ORDER BY o.order_date)       AS order_ids,
+    ARRAY_AGG(o.total_amount ORDER BY o.order_date)   AS totals_in_order
+FROM customers c
+JOIN orders o ON o.customer_id = c.customer_id
+WHERE o.status <> 'CANCELLED'
+GROUP BY c.customer_id, c.first_name, c.last_name
+HAVING COUNT(o.order_id) > 1
+ORDER BY c.last_name;
 ```
 
 ---
 
 ## 8. ROLLUP, CUBE, GROUPING SETS
 
-These extensions generate multiple levels of aggregation in one query — useful for reports.
+These extensions produce several levels of aggregation in one query — useful for reports. They're PostgreSQL features (SQLite doesn't have them).
 
 ### ROLLUP — hierarchical subtotals
 
 ```sql
--- PostgreSQL:
+-- postgres
+-- The department is the top of each category's tree: grandparent, else parent, else itself
 SELECT
-    al.code   AS airline,
-    b.class,
-    COUNT(*)  AS bookings,
-    ROUND(SUM(b.fare), 0) AS revenue
-FROM bookings b
-JOIN flights  f  ON b.flight_id  = f.flight_id
-JOIN routes   r  ON f.route_id   = r.route_id
-JOIN airlines al ON r.airline_id = al.airline_id
-WHERE b.status = 'confirmed'
-GROUP BY ROLLUP(al.code, b.class)
-ORDER BY al.code NULLS LAST, b.class NULLS LAST;
+    COALESCE(gp.name, par.name, cat.name) AS department,   -- Electronics / Home & Kitchen
+    cat.name                              AS category,
+    SUM(i.quantity * i.unit_price)        AS revenue
+FROM order_items i
+JOIN orders     o   ON o.order_id      = i.order_id
+JOIN products   p   ON p.product_id    = i.product_id
+JOIN categories cat ON cat.category_id = p.category_id
+LEFT JOIN categories par ON par.category_id = cat.parent_id
+LEFT JOIN categories gp  ON gp.category_id  = par.parent_id
+WHERE o.status <> 'CANCELLED'
+GROUP BY ROLLUP (COALESCE(gp.name, par.name, cat.name), cat.name)
+ORDER BY 1 NULLS LAST, 2 NULLS LAST;
 
 -- Output includes:
---   Individual rows: (AI, economy), (AI, business), (AI, first)
---   Airline subtotal: (AI, NULL) ← subtotal for all AI classes
---   Grand total: (NULL, NULL) ← total of everything
+--   Individual rows:      (Electronics, Headphones), (Electronics, Speakers), …
+--   Department subtotal:  (Electronics, NULL) ← all Electronics categories
+--   Grand total:          (NULL, NULL)        ← everything
 ```
 
 ### CUBE — all possible combinations
 
 ```sql
--- PostgreSQL:
+-- postgres
 SELECT
-    al.code,
-    b.class,
-    f.status AS flight_status,
-    COUNT(*) AS bookings,
-    ROUND(SUM(b.fare), 0) AS revenue
-FROM bookings b
-JOIN flights  f  ON b.flight_id  = f.flight_id
-JOIN routes   r  ON f.route_id   = r.route_id
-JOIN airlines al ON r.airline_id = al.airline_id
-WHERE b.status = 'confirmed'
-GROUP BY CUBE(al.code, b.class, f.status)
-ORDER BY al.code NULLS LAST, b.class NULLS LAST;
--- Generates subtotals for all 2^3 = 8 combinations of the 3 dimensions
+    c.tier,
+    o.payment_method,
+    COUNT(*)                     AS orders,
+    ROUND(SUM(o.total_amount), 0) AS revenue
+FROM orders o
+JOIN customers c ON c.customer_id = o.customer_id
+WHERE o.status <> 'CANCELLED'
+GROUP BY CUBE (c.tier, o.payment_method)
+ORDER BY c.tier NULLS LAST, o.payment_method NULLS LAST;
+-- Subtotals for every combination: (tier, method), (tier), (method), and ()
 ```
 
 ### GROUPING SETS — specific combinations
 
 ```sql
--- PostgreSQL:
+-- postgres
 SELECT
-    al.code,
-    b.class,
-    COUNT(*) AS bookings
-FROM bookings b
-JOIN flights  f  ON b.flight_id  = f.flight_id
-JOIN routes   r  ON f.route_id   = r.route_id
-JOIN airlines al ON r.airline_id = al.airline_id
-WHERE b.status = 'confirmed'
+    c.tier,
+    o.payment_method,
+    COUNT(*) AS orders,
+    GROUPING(c.tier, o.payment_method) AS level   -- tells subtotal rows apart from real NULLs
+FROM orders o
+JOIN customers c ON c.customer_id = o.customer_id
 GROUP BY GROUPING SETS (
-    (al.code, b.class),   -- both dimensions
-    (al.code),            -- airline-only subtotals
-    ()                    -- grand total
+    (c.tier, o.payment_method),   -- both dimensions
+    (c.tier),                     -- tier subtotals
+    ()                            -- grand total
 )
-ORDER BY al.code NULLS LAST;
+ORDER BY c.tier NULLS LAST;
 ```
 
 ---
 
 ## 9. Aggregate + JOIN Patterns
 
-### Find the airline with the most bookings per route
+### Best-selling product in each category
 
 ```sql
-SELECT
-    a_org.iata_code || ' → ' || a_dst.iata_code AS route,
-    al.code          AS airline,
-    COUNT(b.booking_id) AS bookings
-FROM bookings   b
-JOIN flights    f   ON b.flight_id  = f.flight_id
-JOIN routes     r   ON f.route_id   = r.route_id
-JOIN airlines   al  ON r.airline_id = al.airline_id
-JOIN airports   a_org ON r.origin_id = a_org.airport_id
-JOIN airports   a_dst ON r.dest_id   = a_dst.airport_id
-WHERE b.status = 'confirmed'
-GROUP BY r.origin_id, r.dest_id, a_org.iata_code, a_dst.iata_code, al.airline_id, al.code
-ORDER BY route, bookings DESC;
+WITH product_units AS (
+    SELECT p.category_id, p.name, SUM(i.quantity) AS units
+    FROM order_items i
+    JOIN products p ON p.product_id = i.product_id
+    GROUP BY p.product_id, p.category_id, p.name
+)
+SELECT cat.name AS category, pu.name AS best_seller, pu.units
+FROM product_units pu
+JOIN categories cat ON cat.category_id = pu.category_id
+WHERE pu.units = (SELECT MAX(units) FROM product_units x WHERE x.category_id = pu.category_id)
+ORDER BY pu.units DESC;
+-- Ties return several rows per category; window functions (RANK) handle this more flexibly
 ```
 
-### Average bookings per passenger by loyalty tier
+### Average orders per customer by loyalty tier
 
 ```sql
 SELECT
-    p.tier,
-    COUNT(DISTINCT p.passenger_id)           AS passengers,
-    COUNT(b.booking_id)                      AS total_bookings,
-    ROUND(COUNT(b.booking_id) * 1.0
-          / COUNT(DISTINCT p.passenger_id), 2) AS avg_bookings_per_passenger,
-    ROUND(AVG(b.fare), 0)                    AS avg_fare
-FROM passengers p
-LEFT JOIN bookings b ON b.passenger_id = p.passenger_id
-                     AND b.status = 'confirmed'
-GROUP BY p.tier
-ORDER BY CASE p.tier
+    c.tier,
+    COUNT(DISTINCT c.customer_id)                    AS customers,
+    COUNT(o.order_id)                                AS orders,
+    ROUND(COUNT(o.order_id) * 1.0
+          / COUNT(DISTINCT c.customer_id), 2)        AS orders_per_customer
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.customer_id
+                  AND o.status <> 'CANCELLED'
+GROUP BY c.tier
+ORDER BY CASE c.tier
     WHEN 'platinum' THEN 1
     WHEN 'gold'     THEN 2
     WHEN 'silver'   THEN 3
     WHEN 'bronze'   THEN 4
 END;
+-- Platinum customers average 8.33 orders each; bronze 1.36
 ```
 
-### Flights with above-average load factor
+### Products with an above-average discount
 
 ```sql
-SELECT flight_number, status,
-       seats_booked, seats_total,
-       ROUND(CAST(seats_booked AS REAL) / seats_total * 100, 1) AS load_pct
-FROM flights
-WHERE status != 'cancelled'
-  AND CAST(seats_booked AS REAL) / seats_total >
-      (SELECT AVG(CAST(seats_booked AS REAL) / seats_total)
-       FROM flights WHERE status != 'cancelled')
-ORDER BY load_pct DESC;
+SELECT name, price, mrp,
+       ROUND((mrp - price) * 100.0 / mrp, 1) AS discount_pct
+FROM products
+WHERE (mrp - price) * 1.0 / mrp >
+      (SELECT AVG((mrp - price) * 1.0 / mrp) FROM products)
+ORDER BY discount_pct DESC;
 ```
 
 ---
@@ -568,37 +571,34 @@ ORDER BY load_pct DESC;
 ## 10. Performance Considerations
 
 ```sql
+-- postgres
 -- 1. Filter before aggregating with WHERE (not HAVING)
--- BAD: aggregates ALL bookings, then filters
-SELECT status, SUM(fare) FROM bookings GROUP BY status
-HAVING status = 'confirmed';
+-- BAD: aggregates ALL orders, then filters
+SELECT status, SUM(total_amount) FROM orders GROUP BY status
+HAVING status = 'DELIVERED';
 
 -- GOOD: filters first, then aggregates fewer rows
-SELECT SUM(fare) FROM bookings WHERE status = 'confirmed';
+SELECT SUM(total_amount) FROM orders WHERE status = 'DELIVERED';
 
--- 2. Create indexes on GROUP BY columns that are frequently used
--- PostgreSQL:
-CREATE INDEX idx_bookings_passenger ON bookings(passenger_id);
-CREATE INDEX idx_bookings_status    ON bookings(status);
+-- 2. Index the columns you filter and group on most often
+CREATE INDEX idx_orders_customer ON orders (customer_id);
+CREATE INDEX idx_orders_date     ON orders (order_date);
 
 -- 3. Partial indexes for filtered aggregates
--- If you often aggregate only 'confirmed' bookings:
-CREATE INDEX idx_bookings_confirmed ON bookings(passenger_id, fare)
-WHERE status = 'confirmed';
+-- If dashboards only ever look at delivered orders:
+CREATE INDEX idx_orders_delivered ON orders (customer_id, total_amount)
+WHERE status = 'DELIVERED';
 
--- 4. For very large aggregations, consider materialized views
--- PostgreSQL:
-CREATE MATERIALIZED VIEW mv_revenue_by_airline AS
-SELECT al.airline_id, al.name, SUM(b.fare) AS total_revenue
-FROM bookings b
-JOIN flights f ON b.flight_id = f.flight_id
-JOIN routes r ON f.route_id = r.route_id
-JOIN airlines al ON r.airline_id = al.airline_id
-WHERE b.status = 'confirmed'
-GROUP BY al.airline_id, al.name;
+-- 4. For very large aggregations, precompute: a materialized view
+CREATE MATERIALIZED VIEW mv_daily_revenue AS
+SELECT order_date::date AS day, payment_method,
+       COUNT(*) AS orders, SUM(total_amount) AS revenue
+FROM orders
+WHERE status <> 'CANCELLED'
+GROUP BY 1, 2;
 
--- Refresh when data changes:
-REFRESH MATERIALIZED VIEW mv_revenue_by_airline;
+-- Refresh when data changes (CONCURRENTLY needs a unique index on the view):
+REFRESH MATERIALIZED VIEW mv_daily_revenue;
 ```
 
 ---
@@ -608,38 +608,36 @@ REFRESH MATERIALIZED VIEW mv_revenue_by_airline;
 ### Mistake 1: Using HAVING instead of WHERE for non-aggregate conditions
 
 ```sql
--- SLOW: aggregates all rows, then throws most away
-SELECT class, COUNT(*) FROM bookings
-GROUP BY class HAVING class = 'business';
+-- SLOW: aggregates every group, then throws most away
+SELECT payment_method, COUNT(*) FROM orders
+GROUP BY payment_method HAVING payment_method = 'COD';
 
 -- FAST: filters before aggregation
-SELECT class, COUNT(*) FROM bookings
-WHERE class = 'business' GROUP BY class;
+SELECT payment_method, COUNT(*) FROM orders
+WHERE payment_method = 'COD' GROUP BY payment_method;
 ```
 
 ### Mistake 2: Counting NULLs unexpectedly
 
 ```sql
--- If some fares are NULL, these give different results:
-SELECT COUNT(*) FROM bookings;       -- 86 (all rows)
-SELECT COUNT(fare) FROM bookings;    -- fewer (NULLs excluded)
+-- These give different results:
+SELECT COUNT(*) FROM orders;              -- 117 (all rows)
+SELECT COUNT(coupon_code) FROM orders;    -- 22 (NULLs excluded)
 
--- Always be explicit about what you're counting:
-SELECT COUNT(*) FILTER (WHERE fare IS NOT NULL) FROM bookings; -- PostgreSQL
-SELECT SUM(CASE WHEN fare IS NOT NULL THEN 1 ELSE 0 END) FROM bookings; -- SQLite
+-- Say exactly what you're counting:
+SELECT COUNT(*) FILTER (WHERE coupon_code IS NULL) AS without_coupon FROM orders;
 ```
 
 ### Mistake 3: Aggregating without GROUP BY when you need groups
 
 ```sql
--- Returns one row (grand total) — is this what you wanted?
-SELECT passenger_id, SUM(fare) FROM bookings WHERE status = 'confirmed';
--- ERROR in PostgreSQL (passenger_id not in aggregate and not in GROUP BY)
--- Returns one row in SQLite (arbitrary passenger_id)
+-- One row comes back in SQLite — with ONE arbitrary customer_id beside the grand total.
+-- PostgreSQL rejects it (customer_id is not aggregated and not grouped).
+SELECT customer_id, SUM(total_amount) FROM orders WHERE status <> 'CANCELLED';
 
--- Add GROUP BY to get one row per passenger:
-SELECT passenger_id, SUM(fare) FROM bookings
-WHERE status = 'confirmed' GROUP BY passenger_id;
+-- Add GROUP BY to get one row per customer:
+SELECT customer_id, SUM(total_amount) FROM orders
+WHERE status <> 'CANCELLED' GROUP BY customer_id;
 ```
 
 ---
@@ -650,13 +648,13 @@ WHERE status = 'confirmed' GROUP BY passenger_id;
 
 <div class="callout-scenario">
 
-**Scenario**: A "average rating per product" dashboard shows higher averages than the review page, because products with NULL ratings (reviews without a star rating) are silently ignored by `AVG`. The product team thinks quality improved. **Decision**: Aggregates skip NULLs: `AVG(rating)` averages only non-NULL ratings, and `COUNT(rating)` ≠ `COUNT(*)`. Decide explicitly what NULL means — "no rating" (exclude, and show the count of rated reviews next to the average) or "zero" (`AVG(COALESCE(rating, 0))`) — and label the metric accordingly.
+**Scenario**: An "average rating per product" dashboard shows higher averages than the review page, because reviews without a star rating (NULL) are silently ignored by `AVG`, while the review page counts them. The product team thinks quality improved. **Decision**: Aggregates skip NULLs: `AVG(rating)` averages only non-NULL ratings, and `COUNT(rating)` ≠ `COUNT(*)`. Decide explicitly what NULL means — "no rating" (exclude, and show the number of rated reviews next to the average) or "zero" (`AVG(COALESCE(rating, 0))`) — and label the metric accordingly.
 
 </div>
 
 <div class="callout-scenario">
 
-**Scenario**: A monthly revenue chart has a gap: no bar for a month with zero sales, and the line chart interpolates over it, hiding an outage. **Decision**: `GROUP BY month` only returns months that have rows. Generate the full calendar (a `generate_series` of months in PostgreSQL, or a calendar table) and `LEFT JOIN` the aggregates onto it with `COALESCE(revenue, 0)`, so missing periods appear as zeros.
+**Scenario**: ShopNorth's daily revenue chart has a gap: no bar for a day with zero sales during a payment-provider outage, and the line chart interpolates over it, hiding the outage. **Decision**: `GROUP BY day` only returns days that have rows. Generate the full calendar (`generate_series` in PostgreSQL, a recursive CTE in SQLite, or a calendar table) and `LEFT JOIN` the aggregates onto it with `COALESCE(revenue, 0)`, so missing periods show up as zeros.
 
 </div>
 
@@ -666,131 +664,153 @@ Run these in the **SQL Playground** above.
 
 ### 🟢 Low — Build the reflexes
 
-**L1.** Count bookings and total fare by class.
+**L1.** Count orders and total revenue by payment method.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT class, COUNT(*) AS bookings, SUM(fare) AS total_fare
-FROM bookings
-GROUP BY class
-ORDER BY total_fare DESC;
+SELECT payment_method, COUNT(*) AS orders, SUM(total_amount) AS revenue
+FROM orders
+GROUP BY payment_method
+ORDER BY revenue DESC;
 ```
 
 </details>
 
-**L2.** Which passenger tiers have more than 5 passengers?
+**L2.** Which customer tiers have more than 5 customers?
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT tier, COUNT(*) AS passengers
-FROM passengers
+SELECT tier, COUNT(*) AS customers
+FROM customers
 GROUP BY tier
 HAVING COUNT(*) > 5;
 ```
 
-`HAVING` filters groups after aggregation; `WHERE` can't reference `COUNT(*)`.
+Bronze (14), silver (7), and gold (6). `HAVING` filters groups after aggregation; `WHERE` can't reference `COUNT(*)`.
 
 </details>
 
-**L3.** Average fare per class, rounded to 2 decimals, only for confirmed bookings.
+**L3.** Average order value per payment method, rounded to 2 decimals, only for delivered orders.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT class, ROUND(AVG(fare), 2) AS avg_fare
-FROM bookings
-WHERE status = 'confirmed'
-GROUP BY class;
+SELECT payment_method, ROUND(AVG(total_amount), 2) AS avg_order
+FROM orders
+WHERE status = 'DELIVERED'
+GROUP BY payment_method;
 ```
 
 </details>
 
 ### 🟡 Medium — Apply it
 
-**M1.** In one query, per airline: total bookings, confirmed bookings, cancelled bookings, and cancellation rate (%).
+**M1.** In one query, per payment method: total orders, delivered orders, cancelled-or-refunded orders, and the cancelled-or-refunded rate (%).
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT al.name,
-       COUNT(*)                                                AS total,
-       COUNT(*) FILTER (WHERE b.status = 'confirmed')          AS confirmed,
-       COUNT(*) FILTER (WHERE b.status = 'cancelled')          AS cancelled,
-       ROUND(100.0 * COUNT(*) FILTER (WHERE b.status = 'cancelled') / COUNT(*), 1) AS cancel_rate_pct
-FROM bookings b
-JOIN flights  f  ON f.flight_id   = b.flight_id
-JOIN routes   r  ON r.route_id    = f.route_id
-JOIN airlines al ON al.airline_id = r.airline_id
-GROUP BY al.airline_id, al.name
-ORDER BY cancel_rate_pct DESC;
+SELECT payment_method,
+       COUNT(*)                                                     AS orders,
+       COUNT(*) FILTER (WHERE status = 'DELIVERED')                 AS delivered,
+       COUNT(*) FILTER (WHERE status IN ('CANCELLED', 'REFUNDED'))  AS cancelled_or_refunded,
+       ROUND(100.0 * COUNT(*) FILTER (WHERE status IN ('CANCELLED', 'REFUNDED')) / COUNT(*), 1)
+                                                                    AS problem_rate_pct
+FROM orders
+GROUP BY payment_method
+ORDER BY problem_rate_pct DESC;
 ```
 
-`FILTER (WHERE ...)` works in PostgreSQL and SQLite; elsewhere use `SUM(CASE WHEN ... THEN 1 ELSE 0 END)`.
+`FILTER (WHERE ...)` works in PostgreSQL and SQLite; elsewhere use `SUM(CASE WHEN ... THEN 1 ELSE 0 END)`. Note `100.0`: without it, integer division rounds every rate down to 0.
 
 </details>
 
-**M2.** Find routes (origin → destination codes) whose average confirmed fare is above the overall average confirmed fare.
+**M2.** Find the categories whose average selling price (`unit_price` on order lines) is above the overall average selling price.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT o.iata_code || '→' || d.iata_code AS route,
-       ROUND(AVG(b.fare), 0) AS avg_fare,
-       COUNT(*) AS bookings
-FROM bookings b
-JOIN flights  f ON f.flight_id  = b.flight_id
-JOIN routes   r ON r.route_id   = f.route_id
-JOIN airports o ON o.airport_id = r.origin_id
-JOIN airports d ON d.airport_id = r.dest_id
-WHERE b.status = 'confirmed'
-GROUP BY r.route_id, o.iata_code, d.iata_code
-HAVING AVG(b.fare) > (SELECT AVG(fare) FROM bookings WHERE status = 'confirmed')
-ORDER BY avg_fare DESC;
+SELECT cat.name                  AS category,
+       ROUND(AVG(i.unit_price), 0) AS avg_selling_price,
+       COUNT(*)                    AS order_lines
+FROM order_items i
+JOIN products   p   ON p.product_id    = i.product_id
+JOIN categories cat ON cat.category_id = p.category_id
+GROUP BY cat.category_id, cat.name
+HAVING AVG(i.unit_price) > (SELECT AVG(unit_price) FROM order_items)
+ORDER BY avg_selling_price DESC;
 ```
+
+Speakers, Headphones, and Wearables. The scalar subquery in `HAVING` computes the overall average once.
 
 </details>
 
-**M3.** Bookings per month (from `booking_date`) with each month's revenue.
+**M3.** Orders per month (from `order_date`) with each month's revenue, excluding cancelled orders.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
 -- SQLite (playground):
-SELECT strftime('%Y-%m', booking_date) AS month, COUNT(*) AS bookings, SUM(fare) AS revenue
-FROM bookings
-WHERE status = 'confirmed'
+SELECT strftime('%Y-%m', order_date) AS month,
+       COUNT(*)                      AS orders,
+       ROUND(SUM(total_amount), 2)   AS revenue
+FROM orders
+WHERE status <> 'CANCELLED'
 GROUP BY month
 ORDER BY month;
-
--- PostgreSQL: SELECT date_trunc('month', booking_date) AS month, ... GROUP BY 1 ORDER BY 1;
+-- PostgreSQL: SELECT date_trunc('month', order_date) AS month, ... GROUP BY 1 ORDER BY 1;
 ```
+
+November is the biggest month even though only 9 days are in the data — the Diwali sale.
 
 </details>
 
 ### 🔴 High — Think like a senior
 
-**H1.** Finance needs daily revenue for the last 90 days with **zero** for days without sales, plus a 7-day moving average. Write it for PostgreSQL.
+**H1.** Finance needs daily revenue for August-November 2026 with **zero** for days without sales, plus a 7-day moving average. Write it for the playground (SQLite) and for PostgreSQL.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
--- postgres
-WITH days AS (
-  SELECT generate_series(current_date - 89, current_date, interval '1 day')::date AS day
+-- SQLite (playground): a recursive CTE builds the calendar
+WITH RECURSIVE days (day) AS (
+  SELECT '2026-08-01'
+  UNION ALL
+  SELECT date(day, '+1 day') FROM days WHERE day < '2026-11-09'
 ),
 daily AS (
-  SELECT booking_date::date AS day, SUM(fare) AS revenue
-  FROM bookings
-  WHERE status = 'confirmed' AND booking_date >= current_date - 89
+  SELECT date(order_date) AS day, SUM(total_amount) AS revenue
+  FROM orders
+  WHERE status <> 'CANCELLED'
+  GROUP BY date(order_date)
+)
+SELECT d.day,
+       COALESCE(daily.revenue, 0) AS revenue,
+       ROUND(AVG(COALESCE(daily.revenue, 0)) OVER (
+             ORDER BY d.day ROWS BETWEEN 6 PRECEDING AND CURRENT ROW), 2) AS moving_avg_7d
+FROM days d
+LEFT JOIN daily ON daily.day = d.day
+ORDER BY d.day;
+```
+
+```sql
+-- postgres
+WITH days AS (
+  SELECT generate_series(date '2026-08-01', date '2026-11-09', interval '1 day')::date AS day
+),
+daily AS (
+  SELECT order_date::date AS day, SUM(total_amount) AS revenue
+  FROM orders
+  WHERE status <> 'CANCELLED'
   GROUP BY 1
 )
 SELECT d.day,
@@ -802,29 +822,29 @@ LEFT JOIN daily ON daily.day = d.day
 ORDER BY d.day;
 ```
 
-The calendar CTE guarantees every day appears; the window function computes the moving average over the zero-filled series (see `sql-window-functions`).
+The calendar guarantees every day appears; the window function computes the moving average over the zero-filled series (see `sql-window-functions`). Averaging only days *with* sales would overstate the trend.
 
 </details>
 
-**H2.** A `GROUP BY` dashboard over 500M booking rows takes 2 minutes and runs every 5 minutes. Redesign.
+**H2.** A `GROUP BY` dashboard over 500 million order lines takes 2 minutes and runs every 5 minutes. Redesign it.
 
 <details>
 <summary>Show answer</summary>
 
-Don't recompute history on every refresh. Options: (1) a **summary table** (e.g., revenue per airline per day) maintained incrementally — a job aggregates only new/changed rows (by `updated_at` or CDC) and upserts; (2) a **materialized view** with `REFRESH MATERIALIZED VIEW CONCURRENTLY` on a schedule if full refresh is acceptable; (3) partition the fact table by date so queries prune old partitions; (4) indexes supporting the filter + group columns (or BRIN indexes on append-only timestamp columns); (5) move analytics to a columnar store (ClickHouse, BigQuery, Redshift) fed by CDC if the workload keeps growing. Measure freshness requirements with the business — "5-minute-old data" often allows cheap incremental aggregation.
+Don't recompute history on every refresh. Options: (1) a **summary table** (e.g., revenue per category per day) maintained incrementally — a job aggregates only new or changed rows (by `updated_at` or CDC) and upserts; (2) a **materialized view** with `REFRESH MATERIALIZED VIEW CONCURRENTLY` on a schedule if a full refresh is acceptable; (3) partition the fact table by date so queries prune old partitions; (4) indexes supporting the filter and group columns (or BRIN indexes on append-only timestamp columns); (5) move analytics to a columnar store (ClickHouse, BigQuery, Redshift) fed by CDC if the workload keeps growing. Agree on the freshness requirement with the business — "5-minute-old data" usually allows cheap incremental aggregation.
 
 </details>
 
-## 🛠️ Mini Project — Revenue & Operations Dashboard Queries
+## 🛠️ Mini Project — ShopNorth Revenue & Operations Dashboard
 
 **Goal**: Build the SQL behind a real dashboard, correctly handling NULLs, gaps, and grain. 1-2 evenings.
 
 **Build**
 
-1. In the playground: KPIs per airline (bookings, revenue, cancellation rate, average fare by class via `FILTER`), top 5 routes by revenue, load factor per aircraft type, revenue by passenger tier with a `ROLLUP` total row (PostgreSQL) or a `UNION ALL` total row (SQLite).
-2. In PostgreSQL with generated data (1M bookings via `generate_series`): a zero-filled daily revenue series with a 7-day moving average (H1).
-3. Create a `daily_airline_revenue` summary table and an incremental refresh query that only processes the last 2 days; compare query times against the raw aggregation.
-4. Verify totals: summary table totals equal raw totals for the same period.
+1. In the playground: KPIs per payment method (orders, revenue, average order value, cancelled/refunded rate via `FILTER`), top 5 products by revenue, revenue by category with a total row (`UNION ALL` in SQLite, `ROLLUP` in PostgreSQL), orders per customer tier, and coupon usage on sale night.
+2. In PostgreSQL with generated data (1M orders via `generate_series`): the zero-filled daily revenue series with a 7-day moving average (H1).
+3. Create a `daily_category_revenue` summary table and an incremental refresh query that only processes the last 2 days; compare query times against the raw aggregation.
+4. Verify totals: the summary table's totals equal the raw totals for the same period.
 
 **Acceptance criteria**: every metric documents its NULL handling and grain; the verification query returns zero differences.
 
@@ -836,7 +856,7 @@ Don't recompute history on every refresh. Options: (1) a **summary table** (e.g.
 
 **Q: "What is the difference between WHERE and HAVING?"**
 
-WHERE filters individual rows before aggregation — it reduces the dataset before GROUP BY runs. HAVING filters groups after aggregation. You cannot use aggregate functions in WHERE (they haven't been computed yet at that stage), but you can in HAVING. In practice: always put non-aggregate conditions in WHERE to filter early and reduce the work the aggregation has to do. Only put conditions in HAVING when they reference aggregate results like HAVING COUNT(*) > 5 or HAVING SUM(fare) > 10000. A useful mnemonic: WHERE for rows, HAVING for groups.
+WHERE filters individual rows before aggregation — it reduces the dataset before GROUP BY runs. HAVING filters groups after aggregation. You cannot use aggregate functions in WHERE (they haven't been computed yet at that stage), but you can in HAVING. In practice: always put non-aggregate conditions in WHERE to filter early and reduce the work the aggregation has to do. Only put conditions in HAVING when they reference aggregate results, like HAVING COUNT(*) > 5 or HAVING SUM(total_amount) > 10000. A useful mnemonic: WHERE for rows, HAVING for groups.
 
 </div>
 
@@ -844,15 +864,15 @@ WHERE filters individual rows before aggregation — it reduces the dataset befo
 
 **Q: "How does NULL behave inside aggregate functions?"**
 
-All aggregate functions except COUNT(*) ignore NULLs silently. SUM(column) with all NULLs returns NULL, not zero. AVG(column) divides by the count of non-NULL values, not total rows — so AVG over a column with 8 values and 2 NULLs divides by 8, not 10. COUNT(column) counts non-NULLs; COUNT(*) counts all rows. This can cause subtle bugs: if you write AVG(some_column) intending it to represent the average over all rows, NULLs will skew the result. The fix: use COALESCE to provide defaults — AVG(COALESCE(some_column, 0)) — if you want NULLs treated as zero.
+All aggregate functions except COUNT(*) ignore NULLs silently. SUM(column) with only NULLs returns NULL, not zero. AVG(column) divides by the count of non-NULL values, not total rows — so AVG over a column with 8 values and 2 NULLs divides by 8, not 10. COUNT(column) counts non-NULLs; COUNT(*) counts all rows. This causes subtle bugs: if you write AVG(some_column) intending the average over all rows, NULLs skew the result. The fix: decide what NULL means, and use COALESCE when it should count as zero — AVG(COALESCE(some_column, 0)) — and COALESCE(SUM(x), 0) when an empty set should report 0.
 
 </div>
 
 <div class="callout-interview">
 
-**Q: "Write a query to find the second highest fare in the bookings table."**
+**Q: "Write a query to find the second highest order total."**
 
-Several approaches. The cleanest with LIMIT/OFFSET in SQL: SELECT DISTINCT fare FROM bookings ORDER BY fare DESC LIMIT 1 OFFSET 1. In PostgreSQL you can also use dense_rank() with a window function in a subquery: SELECT fare FROM (SELECT fare, DENSE_RANK() OVER (ORDER BY fare DESC) AS rk FROM bookings) t WHERE rk = 2 LIMIT 1. Or with a correlated subquery: SELECT MAX(fare) FROM bookings WHERE fare < (SELECT MAX(fare) FROM bookings). The window function approach is the most general — it works for Nth highest for any N and handles ties correctly.
+Several approaches. The simplest: SELECT DISTINCT total_amount FROM orders ORDER BY total_amount DESC LIMIT 1 OFFSET 1. With a window function: SELECT total_amount FROM (SELECT total_amount, DENSE_RANK() OVER (ORDER BY total_amount DESC) AS rk FROM orders) t WHERE rk = 2 LIMIT 1. Or with a subquery: SELECT MAX(total_amount) FROM orders WHERE total_amount < (SELECT MAX(total_amount) FROM orders). The window function approach is the most general — it works for the Nth highest for any N and handles ties correctly, and with PARTITION BY it gives the second highest per customer or per month.
 
 </div>
 
@@ -860,7 +880,7 @@ Several approaches. The cleanest with LIMIT/OFFSET in SQL: SELECT DISTINCT fare 
 
 **Q: "How do ROLLUP and CUBE differ from regular GROUP BY?"**
 
-Regular GROUP BY produces one row per distinct combination of the grouping columns. ROLLUP produces subtotals — it generates rows for each prefix of the column list plus a grand total. GROUP BY ROLLUP(a, b) gives rows for (a,b), (a), and () — three levels. CUBE generates subtotals for all possible subsets: GROUP BY CUBE(a, b) gives (a,b), (a), (b), and () — 2^n grouping sets. GROUPING SETS lets you specify exactly which groupings you want. All three are used for reporting dashboards where you need multiple aggregation levels in a single query pass. NULL in the output indicates that dimension was rolled up (aggregated across all values), which you identify with the GROUPING() function.
+Regular GROUP BY produces one row per distinct combination of the grouping columns. ROLLUP produces subtotals — it generates rows for each prefix of the column list plus a grand total. GROUP BY ROLLUP(a, b) gives rows for (a, b), (a), and () — three levels. CUBE generates subtotals for all possible subsets: GROUP BY CUBE(a, b) gives (a, b), (a), (b), and () — 2^n grouping sets. GROUPING SETS lets you specify exactly which groupings you want. All three are used for reports that need several aggregation levels in a single pass. A NULL in the output marks a rolled-up dimension, which you tell apart from real NULL data with the GROUPING() function.
 
 </div>
 
@@ -868,7 +888,7 @@ Regular GROUP BY produces one row per distinct combination of the grouping colum
 
 **Q: "How do you calculate a running total in SQL?"**
 
-Use window functions — specifically SUM with an OVER clause and an ORDER BY: SELECT date, amount, SUM(amount) OVER (ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_total. The ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW frame specifies: sum everything from the first row up to and including the current row. Without specifying the frame explicitly, the default for ORDER BY in a window function is RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW — which handles ties differently (includes all tied rows in the current sum). For running totals, ROWS is usually safer than RANGE. This is covered in detail in the Window Functions tutorial.
+Use window functions — SUM with an OVER clause and an ORDER BY: SELECT day, revenue, SUM(revenue) OVER (ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_total. The ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW frame means: sum everything from the first row up to and including the current row. Without an explicit frame, the default with ORDER BY is RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW, which treats ties differently — all rows with the same ORDER BY value are included in the current sum. For running totals, ROWS is usually what you want. This is covered in detail in the Window Functions tutorial.
 
 </div>
 
@@ -876,13 +896,13 @@ Use window functions — specifically SUM with an OVER clause and an ORDER BY: S
 
 ## Your Practice Checklist
 
-- [ ] Calculate total, average, min, max fare for confirmed bookings
-- [ ] Group by airline to get revenue per airline — join bookings + flights + routes + airlines
-- [ ] Use HAVING to find passengers with more than 2 bookings
-- [ ] Use FILTER (or CASE inside aggregate) to pivot booking counts by status into one row
-- [ ] Find the airline with the highest average fare per booking class
+- [ ] Calculate total, average, smallest, and largest order for non-cancelled orders
+- [ ] Group by category to get revenue per category — join order_items + orders + products + categories
+- [ ] Use HAVING to find customers with more than 6 orders
+- [ ] Use FILTER (or CASE inside an aggregate) to pivot order counts by status into one row
+- [ ] Find the payment method with the highest average order value
 - [ ] Combine GROUP BY with ORDER BY CASE for custom tier ordering
-- [ ] Use GROUP_CONCAT (SQLite) or STRING_AGG (PostgreSQL) to list aircraft types per airline
+- [ ] Use GROUP_CONCAT or STRING_AGG to list the categories each customer bought
 - [ ] Explain to someone what happens to NULLs inside COUNT vs SUM
 
 ## Related Topics
@@ -898,7 +918,7 @@ Use window functions — specifically SUM with an OVER clause and an ORDER BY: S
 
 <div class="callout-journey">
 
-🛒 **ShopNorth Journey** — ShopNorth's morning dashboard — revenue per day, average order value, checkout time-outs per hour — is built with GROUP BY and FILTER.
+🛒 **ShopNorth Journey** — ShopNorth's morning dashboard — revenue per day, average order value, cancellations per payment method — is built with GROUP BY and FILTER on exactly these tables.
 
 **Continue the story:** [Chapter 4 · Data Model & SQL](/tutorials/journey-04-data-sql) · **New here?** [Start the journey](/tutorials/journey-start)
 

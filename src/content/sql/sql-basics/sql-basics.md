@@ -8,14 +8,14 @@
 </div>
 <!-- sdlc-stage:end -->
 
-> **Use the SQL Playground above** to run every query in this tutorial against a live airline database (5 airlines, 10 airports, 28 flights, 30 passengers, 86 bookings).
+> **Use the SQL Playground above** to run every query in this tutorial against a small copy of **ShopNorth's database** — 28 products, 30 customers, 117 orders (including the Diwali sale night), 173 order items, and 58 reviews.
 
 ---
 
 ## Table of Contents
 
 1. [Why PostgreSQL Specifically](#1-why-postgresql)
-2. [The Airline Database — Schema](#2-the-airline-schema)
+2. [The ShopNorth Database — Schema](#2-the-shopnorth-schema)
 3. [SELECT — Reading Data](#3-select)
 4. [WHERE — Filtering Rows](#4-where)
 5. [ORDER BY — Sorting Results](#5-order-by)
@@ -27,13 +27,12 @@
 11. [NULL — The Three-Valued Logic](#11-null)
 12. [PostgreSQL Data Types — Reference](#12-data-types)
 13. [Best Practices and Gotchas](#13-best-practices)
-14. [Interview Questions](#14-interview-questions)
 
 ---
 
 ## 1. Why PostgreSQL Specifically
 
-SQL is a standard but every database implements it with different extensions and behaviour. PostgreSQL is the industry choice for serious backend work because:
+SQL is a standard but every database implements it with different extensions and behaviour. PostgreSQL is the industry choice for serious backend work — and it's what ShopNorth runs in production (Chapter 4) — because:
 
 | Feature | PostgreSQL | MySQL | SQLite |
 |---------|-----------|-------|--------|
@@ -47,44 +46,50 @@ SQL is a standard but every database implements it with different extensions and
 | Extensions (PostGIS, pgvector) | ✅ Rich | Limited | ❌ |
 | Cost-based query planner | ✅ Very sophisticated | ✅ | Basic |
 
-The SQL Playground runs SQLite (browser-compatible) which supports ~95% of standard SQL. Differences from PostgreSQL are noted where they arise.
+The SQL Playground runs SQLite in your browser, which supports almost all of standard SQL (including window functions, `FILTER`, `RIGHT`/`FULL JOIN`, and `IS DISTINCT FROM`). PostgreSQL-only examples start with a `-- postgres` comment.
 
 ---
 
-## 2. The Airline Database — Schema
+## 2. The ShopNorth Database — Schema
 
-All tutorials use the same schema. Memorise it — every query builds on it.
+All SQL tutorials use the same schema — a small copy of the store from the [ShopNorth Journey](/tutorials/journey-start). Get to know it; every query builds on it.
 
 ```
-airlines          airports          routes
-──────────        ──────────        ──────────
-airline_id  PK    airport_id  PK    route_id    PK
-code              iata_code         airline_id  FK→airlines
-name              name              origin_id   FK→airports
-country           city              dest_id     FK→airports
-founded           country           distance_km
-fleet_size        timezone
-hub
+categories            brands               products
+──────────────        ──────────           ────────────────
+category_id  PK       brand_id  PK         product_id   PK
+name                  name                 sku          (unique)
+parent_id    FK→self  country              name
+                      founded              category_id  FK→categories
+                                           brand_id     FK→brands
+stock                                      price        (selling price, ₹)
+──────────────                             mrp          (list price, ₹)
+product_id   PK, FK→products               launched_on  (may be NULL)
+on_hand
+reserved
 
-flights               passengers            bookings
-──────────────        ──────────────        ──────────────
-flight_id    PK       passenger_id  PK      booking_id    PK
-route_id     FK       first_name            passenger_id  FK→passengers
-flight_number         last_name             flight_id     FK→flights
-departure_time        email                 booking_date
-arrival_time          nationality           seat
-status                tier                  class
-aircraft              total_miles           fare
-seats_total           joined_date           status
-seats_booked                                checked_in
+customers             orders               order_items          reviews
+──────────────        ──────────────       ──────────────       ──────────────
+customer_id  PK       order_id     PK      order_item_id PK     review_id    PK
+first_name            customer_id  FK      order_id      FK     product_id   FK
+last_name             order_date           product_id    FK     customer_id  FK
+email (unique)        status               quantity             rating (1-5)
+city (may be NULL)    payment_method       unit_price           reviewed_on
+tier                  coupon_code (NULL)
+loyalty_points        discount
+joined_on             total_amount
+referred_by  FK→self
 ```
 
 **Relationships:**
-- One airline → many routes
-- Each route has one origin airport and one destination airport
-- One route → many flights
-- One flight → many bookings
-- One passenger → many bookings
+- A category can have a parent category (Electronics → Audio → Headphones)
+- One brand → many products; one category → many products
+- One product → one stock row (`on_hand`, `reserved` — the same idea as Chapter 4's `stock` table)
+- One customer → many orders; a customer may have been referred by another customer
+- One order → many order items; each item is one product at the price paid
+- Customers review products they bought
+
+Order statuses are `PENDING_PAYMENT`, `PAID`, `SHIPPED`, `DELIVERED`, `CANCELLED`, and `REFUNDED` (the order states from Chapter 3); payment methods are `UPI`, `CARD`, `NETBANKING`, and `COD`. Prices are in rupees here (the production schema stores paise as integers).
 
 ---
 
@@ -93,6 +98,7 @@ seats_booked                                checked_in
 `SELECT` retrieves data from one or more tables. The logical order of clause execution is:
 
 ```sql
+-- postgres
 FROM → WHERE → GROUP BY → HAVING → SELECT → DISTINCT → ORDER BY → LIMIT
 ```
 
@@ -101,17 +107,17 @@ This is NOT the written order — understanding execution order explains why you
 ### Select specific columns
 
 ```sql
-SELECT code, name, country
-FROM airlines;
+SELECT name, country, founded
+FROM brands;
 ```
 
-You get 5 rows — one per airline, only the 3 requested columns.
+You get 8 rows — one per brand, only the 3 requested columns.
 
 ### Select all columns
 
 ```sql
 SELECT *
-FROM flights;
+FROM products;
 ```
 
 `*` returns every column. **Avoid `SELECT *` in production** — it transmits unused data, breaks when columns change, and prevents covering index optimisations.
@@ -119,8 +125,8 @@ FROM flights;
 ### Column order is your choice
 
 ```sql
-SELECT country, founded, name, code
-FROM airlines;
+SELECT founded, country, name
+FROM brands;
 ```
 
 Columns appear in the order you list them, regardless of table definition.
@@ -129,16 +135,16 @@ Columns appear in the order you list them, regardless of table definition.
 
 ```sql
 SELECT DISTINCT country
-FROM airlines;
--- Returns: India, UAE, UK
+FROM brands;
+-- Returns: India, Taiwan, China, Netherlands
 
 SELECT DISTINCT status
-FROM flights;
--- Returns: departed, scheduled, arrived, delayed, cancelled
+FROM orders;
+-- Returns: DELIVERED, CANCELLED, REFUNDED, PAID, SHIPPED, PENDING_PAYMENT
 
-SELECT DISTINCT nationality, tier
-FROM passengers
-ORDER BY nationality, tier;
+SELECT DISTINCT city, tier
+FROM customers
+ORDER BY city, tier;
 -- DISTINCT on multiple columns treats each combination as unique
 ```
 
@@ -158,32 +164,32 @@ ORDER BY nationality, tier;
 
 ```sql
 -- Exact match
-SELECT * FROM flights WHERE status = 'scheduled';
+SELECT * FROM orders WHERE status = 'DELIVERED';
 
 -- Not equal (both forms work)
-SELECT * FROM flights WHERE status != 'cancelled';
-SELECT * FROM flights WHERE status <> 'cancelled';
+SELECT * FROM orders WHERE status != 'CANCELLED';
+SELECT * FROM orders WHERE status <> 'CANCELLED';
 
 -- Numeric comparisons
-SELECT first_name, last_name, total_miles
-FROM passengers
-WHERE total_miles > 100000;
+SELECT first_name, last_name, loyalty_points
+FROM customers
+WHERE loyalty_points > 5000;
 
-SELECT * FROM routes WHERE distance_km >= 2000;
-SELECT * FROM passengers WHERE total_miles < 10000;
+SELECT * FROM products WHERE price >= 10000;
+SELECT * FROM stock WHERE on_hand - reserved < 20;
 ```
 
 ### BETWEEN — inclusive range
 
 ```sql
-SELECT flight_number, seats_booked, seats_total
-FROM flights
-WHERE seats_booked BETWEEN 100 AND 200;
--- Exactly equivalent to: seats_booked >= 100 AND seats_booked <= 200
+SELECT name, price
+FROM products
+WHERE price BETWEEN 1000 AND 3000;
+-- Exactly equivalent to: price >= 1000 AND price <= 3000
 -- Both bounds are INCLUSIVE
 
 -- Works on strings too (alphabetical)
-SELECT first_name, last_name FROM passengers
+SELECT first_name, last_name FROM customers
 WHERE last_name BETWEEN 'J' AND 'R';
 ```
 
@@ -191,21 +197,21 @@ WHERE last_name BETWEEN 'J' AND 'R';
 
 ```sql
 SELECT first_name, last_name, tier
-FROM passengers
+FROM customers
 WHERE tier IN ('gold', 'platinum');
 -- Cleaner than: tier = 'gold' OR tier = 'platinum'
 
-SELECT * FROM flights
-WHERE status IN ('delayed', 'cancelled');
+SELECT * FROM orders
+WHERE status IN ('CANCELLED', 'REFUNDED');
 
 -- NOT IN — exclude values
-SELECT flight_number, status FROM flights
-WHERE status NOT IN ('arrived', 'cancelled');
+SELECT order_id, status FROM orders
+WHERE status NOT IN ('DELIVERED', 'CANCELLED');
 ```
 
 <div class="callout-warn">
 
-**`NOT IN` with NULLs — a famous trap**: If the list contains any NULL value, `NOT IN` returns zero rows. `col NOT IN (1, NULL)` becomes `col <> 1 AND col <> NULL`. Since `col <> NULL` is always NULL/UNKNOWN, the whole condition becomes UNKNOWN, and no rows pass. When your subquery might return NULLs, use `NOT EXISTS` instead.
+**`NOT IN` with NULLs — a famous trap**: If the list contains any NULL value, `NOT IN` returns zero rows. `col NOT IN (1, NULL)` becomes `col <> 1 AND col <> NULL`. Since `col <> NULL` is always NULL/UNKNOWN, the whole condition becomes UNKNOWN, and no rows pass. ShopNorth's `customers.referred_by` is NULL for most customers — so `WHERE customer_id NOT IN (SELECT referred_by FROM customers)` returns nothing. When your subquery might return NULLs, use `NOT EXISTS` instead.
 
 </div>
 
@@ -213,58 +219,64 @@ WHERE status NOT IN ('arrived', 'cancelled');
 
 ```sql
 -- % matches zero or more characters
-SELECT flight_number FROM flights WHERE flight_number LIKE 'AI%';
--- AI101, AI103, AI105, AI201... (all Air India flights)
+SELECT sku FROM products WHERE sku LIKE 'HEADPHONE%';
+-- HEADPHONE-NC-01, HEADPHONE-WIRED-03
 
-SELECT flight_number FROM flights WHERE flight_number LIKE '%01';
--- AI101, 6E201, UK101, EK501, BA001 (all flight 01s)
+SELECT sku FROM products WHERE sku LIKE '%-01';
+-- FAN-CEILING-01, HEADPHONE-NC-01, KEYBOARD-MECH-01, ... (11 SKUs)
 
 -- _ matches exactly one character
-SELECT iata_code FROM airports WHERE iata_code LIKE 'B__';
--- BOM, BLR (3-letter codes starting with B)
+SELECT DISTINCT city FROM customers WHERE city LIKE 'P___';
+-- Pune (P followed by exactly 3 characters)
 
 -- Both wildcards together
-SELECT name FROM airports WHERE name LIKE '%Inter%';
+SELECT name FROM products WHERE name LIKE '%Steel%';
 ```
 
-**PostgreSQL bonus — ILIKE (case-insensitive):**
+**Case sensitivity differs between databases:**
 
 ```sql
--- PostgreSQL only:
-SELECT name FROM airlines WHERE name ILIKE '%air%';
--- Returns: Air India, British Airways
+-- postgres
+-- PostgreSQL's LIKE is case-sensitive; ILIKE ignores case:
+SELECT name FROM products WHERE name ILIKE '%led%';
+-- Returns: LED Bulb 9 W (Pack of 6), LED Desk Lamp
+```
 
--- SQLite workaround in playground:
-SELECT name FROM airlines WHERE LOWER(name) LIKE '%air%';
+```sql
+-- SQLite (the playground): LIKE already ignores case for ASCII letters
+SELECT name FROM products WHERE name LIKE '%led%';
+
+-- Portable everywhere:
+SELECT name FROM products WHERE LOWER(name) LIKE '%led%';
 ```
 
 ### Combining conditions
 
 ```sql
 -- AND: both conditions must be true
-SELECT * FROM passengers
-WHERE nationality = 'Indian' AND tier = 'platinum';
+SELECT * FROM customers
+WHERE city = 'Mumbai' AND tier = 'platinum';
 
 -- OR: either condition true
-SELECT * FROM passengers
-WHERE tier = 'platinum' OR total_miles > 150000;
+SELECT * FROM customers
+WHERE tier = 'platinum' OR loyalty_points > 5000;
 
 -- NOT: invert the condition
-SELECT * FROM passengers
+SELECT * FROM customers
 WHERE NOT (tier = 'bronze');
 ```
 
 **Operator precedence — AND binds tighter than OR.** Always use parentheses when mixing:
 
 ```sql
--- BUG: finds (Indian AND gold) OR (any silver) — not what you want
-SELECT * FROM passengers
-WHERE nationality = 'Indian' AND tier = 'gold'
+-- BUG: finds (Mumbai AND gold) OR (any silver customer anywhere) — not what you want
+SELECT * FROM customers
+WHERE city = 'Mumbai' AND tier = 'gold'
    OR tier = 'silver';
 
--- CORRECT: finds Indians who are gold OR silver
-SELECT * FROM passengers
-WHERE nationality = 'Indian'
+-- CORRECT: finds Mumbai customers who are gold OR silver
+SELECT * FROM customers
+WHERE city = 'Mumbai'
   AND (tier = 'gold' OR tier = 'silver');
 ```
 
@@ -276,56 +288,62 @@ Without `ORDER BY`, row order from PostgreSQL is **undefined** — never rely on
 
 ```sql
 -- Ascending (default — you can write ASC explicitly)
-SELECT code, name, founded FROM airlines ORDER BY founded ASC;
+SELECT name, country, founded FROM brands ORDER BY founded ASC;
 
 -- Descending
-SELECT code, name, founded FROM airlines ORDER BY founded DESC;
+SELECT name, country, founded FROM brands ORDER BY founded DESC;
 
 -- Multiple columns: primary sort, then tiebreaker
-SELECT last_name, first_name, tier, total_miles
-FROM passengers
+SELECT last_name, first_name, tier, loyalty_points
+FROM customers
 ORDER BY tier DESC, last_name ASC;
--- Sorts by tier (platinum first), then alphabetically within each tier
+-- Sorts by tier name (z → a: silver, platinum, gold, bronze), then alphabetically within each tier
 ```
 
 ### Sort by expression
 
 ```sql
-SELECT flight_number, seats_booked, seats_total,
-       ROUND(CAST(seats_booked AS REAL) / seats_total * 100, 1) AS load_pct
-FROM flights
-WHERE status != 'cancelled'
-ORDER BY load_pct DESC;
--- Busiest flights first
+SELECT name, price, mrp,
+       ROUND((mrp - price) * 100.0 / mrp, 1) AS discount_pct
+FROM products
+ORDER BY discount_pct DESC;
+-- Biggest discounts first: Wireless Earbuds at 50% off
 ```
 
 ### Column aliases in ORDER BY
 
 ```sql
 -- You CAN reference a SELECT alias in ORDER BY
-SELECT first_name || ' ' || last_name AS full_name, total_miles
-FROM passengers
+SELECT first_name || ' ' || last_name AS full_name, loyalty_points
+FROM customers
 ORDER BY full_name;  -- works!
+```
 
+```sql
+-- postgres
 -- You CANNOT reference aliases in WHERE (WHERE executes before SELECT)
--- This would fail: WHERE full_name LIKE 'V%'
+-- This fails in PostgreSQL: WHERE full_name LIKE 'A%'
 -- Use the expression directly:
-WHERE first_name || ' ' || last_name LIKE 'V%'
+SELECT first_name || ' ' || last_name AS full_name
+FROM customers
+WHERE first_name || ' ' || last_name LIKE 'A%';
 ```
 
 ### NULL ordering
 
-```sql
--- PostgreSQL: NULLs sort LAST in ASC, FIRST in DESC by default
--- Make it explicit:
-SELECT first_name, total_miles
-FROM passengers
-ORDER BY total_miles DESC NULLS LAST;
+Two products have no recorded launch date (`launched_on IS NULL`). Where do they go when you sort?
 
--- SQLite playground workaround (NULLs sort first by default in ASC):
-SELECT first_name, total_miles
-FROM passengers
-ORDER BY COALESCE(total_miles, 0) DESC;
+```sql
+-- SQLite (the playground) and MySQL put NULLs FIRST in ascending order;
+-- PostgreSQL puts them LAST. Say what you mean:
+SELECT name, launched_on
+FROM products
+ORDER BY launched_on NULLS LAST;
+
+-- Older databases without NULLS LAST: sort on an IS NULL flag first
+SELECT name, launched_on
+FROM products
+ORDER BY launched_on IS NULL, launched_on;
 ```
 
 ---
@@ -333,20 +351,20 @@ ORDER BY COALESCE(total_miles, 0) DESC;
 ## 6. LIMIT and OFFSET — Pagination
 
 ```sql
--- Top 5 passengers by miles
-SELECT first_name, last_name, tier, total_miles
-FROM passengers
-ORDER BY total_miles DESC
+-- Top 5 customers by loyalty points
+SELECT first_name, last_name, tier, loyalty_points
+FROM customers
+ORDER BY loyalty_points DESC
 LIMIT 5;
 
 -- Skip first 5, get next 5 (page 2)
-SELECT first_name, last_name, tier, total_miles
-FROM passengers
-ORDER BY total_miles DESC
+SELECT first_name, last_name, tier, loyalty_points
+FROM customers
+ORDER BY loyalty_points DESC
 LIMIT 5 OFFSET 5;
 
 -- Page 3 (zero-indexed pages, page size 10)
-SELECT * FROM passengers ORDER BY passenger_id LIMIT 10 OFFSET 20;
+SELECT * FROM orders ORDER BY order_id LIMIT 10 OFFSET 20;
 ```
 
 ### Keyset / cursor pagination (production pattern)
@@ -355,21 +373,27 @@ SELECT * FROM passengers ORDER BY passenger_id LIMIT 10 OFFSET 20;
 -- Naive OFFSET is slow at scale: OFFSET 50000 scans 50,000 rows to throw them away
 -- Keyset pagination uses the last seen value instead:
 
--- Page 1
-SELECT * FROM passengers ORDER BY passenger_id LIMIT 10;
--- Last returned passenger_id = 10
+-- Page 1 of "my orders" for customer 8, newest first
+SELECT order_id, order_date, status, total_amount
+FROM orders
+WHERE customer_id = 8
+ORDER BY order_date DESC, order_id DESC
+LIMIT 5;
+-- Remember the last row's (order_date, order_id)
 
--- Page 2 (pass last_id from previous page)
-SELECT * FROM passengers
-WHERE passenger_id > 10   -- start after last seen
-ORDER BY passenger_id
-LIMIT 10;
--- Uses the primary key index — O(log n) regardless of page depth
+-- Page 2: continue strictly after the last row seen
+SELECT order_id, order_date, status, total_amount
+FROM orders
+WHERE customer_id = 8
+  AND (order_date, order_id) < ('2026-09-20 18:30', 40)   -- row-value comparison
+ORDER BY order_date DESC, order_id DESC
+LIMIT 5;
+-- With an index on (customer_id, order_date, order_id), cost stays constant at any page depth
 ```
 
 <div class="callout-tip">
 
-**Rule**: Use OFFSET only for small tables or when jumping to a specific page (like admin UIs). Use keyset pagination for any high-traffic, large-table scenario. Most API endpoints should be keyset.
+**Rule**: Use OFFSET only for small tables or when jumping to a specific page (like admin UIs). Use keyset pagination for any high-traffic, large-table scenario — ShopNorth's "my orders" API is keyset-paginated (Chapter 5).
 
 </div>
 
@@ -378,46 +402,53 @@ LIMIT 10;
 ## 7. Column Expressions — Arithmetic and Aliases
 
 ```sql
-SELECT flight_number,
-       seats_total,
-       seats_booked,
-       seats_total - seats_booked                                AS seats_available,
-       ROUND(CAST(seats_booked AS REAL) / seats_total * 100, 1) AS load_factor_pct
-FROM flights
-WHERE status != 'cancelled'
-ORDER BY load_factor_pct DESC;
+SELECT product_id,
+       on_hand,
+       reserved,
+       on_hand - reserved                               AS available,
+       ROUND(reserved * 100.0 / NULLIF(on_hand, 0), 1)  AS reserved_pct
+FROM stock
+ORDER BY available;
 ```
 
 ### String concatenation
 
 ```sql
-SELECT first_name || ' ' || last_name   AS full_name,
-       '(' || nationality || ')'        AS nationality_display,
-       total_miles
-FROM passengers
-ORDER BY total_miles DESC LIMIT 10;
+SELECT first_name || ' ' || last_name    AS full_name,
+       '(' || COALESCE(city, 'city not given') || ')' AS city_display,
+       loyalty_points
+FROM customers
+ORDER BY loyalty_points DESC LIMIT 10;
+```
 
--- PostgreSQL also has CONCAT():
--- CONCAT(first_name, ' ', last_name)
+```sql
+-- postgres
+-- PostgreSQL also has CONCAT(), which treats NULL as an empty string:
+SELECT CONCAT(first_name, ' ', last_name) AS full_name FROM customers;
 ```
 
 ### Arithmetic with mixed types
 
 ```sql
--- Always cast integers before float division (CAST or multiply by 1.0)
-SELECT 5 / 2;                          -- Returns: 2  (integer division!)
-SELECT 5.0 / 2;                        -- Returns: 2.5
-SELECT CAST(5 AS REAL) / 2;           -- Returns: 2.5
-SELECT 5 * 1.0 / 2;                   -- Returns: 2.5
+-- Always make at least one operand non-integer before dividing
+SELECT 5 / 2;                 -- Returns: 2  (integer division!)
+SELECT 5.0 / 2;               -- Returns: 2.5
+SELECT CAST(5 AS REAL) / 2;   -- Returns: 2.5
+SELECT 5 * 1.0 / 2;           -- Returns: 2.5
+
+-- price and mrp are INTEGER columns, so this silently truncates:
+SELECT name, (mrp - price) * 100 / mrp   AS discount_pct_wrong,   -- Smartwatch: 44
+             (mrp - price) * 100.0 / mrp AS discount_pct          -- Smartwatch: 44.44…
+FROM products;
 ```
 
 ### Table aliases (critical for JOINs)
 
 ```sql
-SELECT p.first_name, p.last_name, p.tier, p.total_miles
-FROM passengers p          -- p is the table alias
-WHERE p.total_miles > 80000
-ORDER BY p.total_miles DESC;
+SELECT c.first_name, c.last_name, c.tier, c.loyalty_points
+FROM customers c          -- c is the table alias
+WHERE c.loyalty_points > 4000
+ORDER BY c.loyalty_points DESC;
 ```
 
 ---
@@ -426,52 +457,54 @@ ORDER BY p.total_miles DESC;
 
 ```sql
 -- Case conversion
-SELECT UPPER(code), LOWER(name) FROM airlines;
+SELECT UPPER(name), LOWER(sku) FROM products LIMIT 5;
 
 -- Length
 SELECT first_name, LENGTH(first_name) AS name_length
-FROM passengers
-ORDER BY name_length DESC LIMIT 5;
+FROM customers
+ORDER BY name_length DESC, first_name LIMIT 5;
+-- Reyansh and Shaurya (7 letters) come first
 
--- Substring extraction
-SELECT flight_number,
-       SUBSTR(flight_number, 1, 2)  AS airline_code,
-       SUBSTR(flight_number, 3)     AS flight_num_only
-FROM flights LIMIT 10;
+-- Substring extraction: the product family is the part of the SKU before the first dash
+SELECT sku,
+       SUBSTR(sku, 1, INSTR(sku, '-') - 1) AS family,
+       SUBSTR(sku, INSTR(sku, '-') + 1)    AS variant
+FROM products LIMIT 10;
 
 -- Trim whitespace
-SELECT TRIM('  Bangalore  ');          -- 'Bangalore'
+SELECT TRIM('  Bengaluru  ');          -- 'Bengaluru'
 SELECT LTRIM('   Delhi');              -- 'Delhi'
 SELECT RTRIM('Mumbai   ');             -- 'Mumbai'
 
 -- Replace
-SELECT REPLACE(name, 'International', 'Intl') AS short_airport_name
-FROM airports;
+SELECT REPLACE(name, 'Pack of', 'x') AS short_name
+FROM products
+WHERE name LIKE '%Pack of%';
 
--- Concatenate with separator
-SELECT iata_code || ' - ' || city || ', ' || country AS airport_label
-FROM airports
-ORDER BY country, city;
+-- Build a label
+SELECT sku || ' — ' || name || ' (₹' || price || ')' AS product_label
+FROM products
+ORDER BY price DESC;
 ```
 
-**PostgreSQL-specific (not available in SQLite playground):**
+**PostgreSQL-specific (not available in the SQLite playground):**
 
 ```sql
+-- postgres
 -- LPAD / RPAD — pad to fixed width
-SELECT LPAD(code, 5, '-') FROM airlines;   -- '--AI-', '-6E--', etc.
+SELECT LPAD(order_id::text, 8, '0') FROM orders;    -- '00000042'
 
 -- FORMAT (printf-style)
-SELECT FORMAT('Flight %s: %s → booked %s/%s seats',
-              flight_number, status, seats_booked, seats_total)
-FROM flights LIMIT 5;
+SELECT FORMAT('Order %s: %s, ₹%s', order_id, status, total_amount)
+FROM orders LIMIT 5;
 
 -- REGEXP_REPLACE — regex-based replacement
-SELECT REGEXP_REPLACE(flight_number, '[0-9]+', 'XXX')
-FROM flights;  -- 'AIXXX', '6EXXX', etc.
+SELECT REGEXP_REPLACE(sku, '-[0-9]+$', '') AS sku_without_version
+FROM products;   -- 'HEADPHONE-NC', 'EARBUDS-TWS', ...
 
 -- SPLIT_PART — split by delimiter
 SELECT SPLIT_PART(email, '@', 2) AS email_domain
-FROM passengers;  -- 'example.com', etc.
+FROM customers;  -- 'example.com'
 ```
 
 ---
@@ -481,60 +514,60 @@ FROM passengers;  -- 'example.com', etc.
 ### SQLite (playground)
 
 ```sql
-SELECT flight_number,
-       departure_time,
-       STRFTIME('%Y', departure_time)  AS year,
-       STRFTIME('%m', departure_time)  AS month,
-       STRFTIME('%d', departure_time)  AS day,
-       STRFTIME('%H:%M', departure_time) AS time_hhmm
-FROM flights LIMIT 10;
+SELECT order_id,
+       order_date,
+       STRFTIME('%Y', order_date)    AS year,
+       STRFTIME('%m', order_date)    AS month,
+       STRFTIME('%d', order_date)    AS day,
+       STRFTIME('%H:%M', order_date) AS time_hhmm
+FROM orders
+WHERE order_date LIKE '2026-11-07%'     -- the Diwali sale night
+LIMIT 10;
 
--- Duration calculation
-SELECT flight_number,
-       departure_time,
-       arrival_time,
-       ROUND((JULIANDAY(arrival_time) - JULIANDAY(departure_time)) * 24 * 60) AS duration_min
-FROM flights
-WHERE status IN ('scheduled','departed')
-ORDER BY duration_min DESC;
+-- Days between joining and today's reporting date
+SELECT first_name, joined_on,
+       CAST(JULIANDAY('2026-11-10') - JULIANDAY(joined_on) AS INTEGER) AS days_as_customer
+FROM customers
+ORDER BY days_as_customer DESC;
 ```
 
 ### PostgreSQL equivalents
 
 ```sql
+-- postgres
 -- Extract components
-SELECT flight_number,
-       EXTRACT(year  FROM departure_time) AS year,
-       EXTRACT(month FROM departure_time) AS month,
-       EXTRACT(hour  FROM departure_time) AS hour,
-       TO_CHAR(departure_time, 'HH24:MI') AS time_display
-FROM flights;
+SELECT order_id,
+       EXTRACT(year  FROM order_date) AS year,
+       EXTRACT(month FROM order_date) AS month,
+       EXTRACT(hour  FROM order_date) AS hour,
+       TO_CHAR(order_date, 'HH24:MI') AS time_display
+FROM orders;
 
 -- Date truncation
 SELECT DATE_TRUNC('month', NOW())  AS month_start,
        DATE_TRUNC('week',  NOW())  AS week_start,
        DATE_TRUNC('hour',  NOW())  AS hour_start;
 
--- Interval arithmetic
-SELECT departure_time + INTERVAL '2 hours' AS expected_departure_plus_buffer
-FROM flights;
+-- Interval arithmetic: the 15-minute payment window from Chapter 3
+SELECT order_id, order_date + INTERVAL '15 minutes' AS payment_deadline
+FROM orders WHERE status = 'PENDING_PAYMENT';
 
 -- Age / difference
-SELECT AGE(NOW(), joined_date::date) AS tenure
-FROM passengers LIMIT 5;
+SELECT AGE(NOW(), joined_on::date) AS tenure
+FROM customers LIMIT 5;
 
 -- Current time
 SELECT NOW(), CURRENT_DATE, CURRENT_TIMESTAMP;
 
 -- Timezone conversion (critical for global apps)
-SELECT departure_time AT TIME ZONE 'Asia/Kolkata' AS local_time,
-       departure_time AT TIME ZONE 'UTC'          AS utc_time
-FROM flights LIMIT 5;
+SELECT order_date AT TIME ZONE 'Asia/Kolkata' AS local_time,
+       order_date AT TIME ZONE 'UTC'          AS utc_time
+FROM orders LIMIT 5;
 ```
 
 <div class="callout-tip">
 
-**Always store timestamps in UTC** in PostgreSQL using `TIMESTAMPTZ`. Convert to local timezone only at display time in the application layer. This avoids DST bugs and makes global deployments consistent.
+**Always store timestamps in UTC** in PostgreSQL using `TIMESTAMPTZ`. Convert to local timezone only at display time in the application layer. This avoids DST bugs and makes global deployments consistent. "Orders on sale day" for ShopNorth means IST boundaries — convert explicitly when the business day matters.
 
 </div>
 
@@ -547,72 +580,70 @@ FROM flights LIMIT 5;
 ### Simple CASE (equality comparison)
 
 ```sql
-SELECT flight_number, status,
+SELECT order_id, status,
        CASE status
-           WHEN 'scheduled' THEN 'Waiting at gate'
-           WHEN 'boarding'  THEN 'Now boarding'
-           WHEN 'departed'  THEN 'In flight'
-           WHEN 'arrived'   THEN 'Landed'
-           WHEN 'delayed'   THEN 'Running late'
-           WHEN 'cancelled' THEN 'Cancelled'
+           WHEN 'PENDING_PAYMENT' THEN 'Waiting for payment'
+           WHEN 'PAID'            THEN 'Being packed'
+           WHEN 'SHIPPED'         THEN 'On the way'
+           WHEN 'DELIVERED'       THEN 'Delivered'
+           WHEN 'CANCELLED'       THEN 'Cancelled'
+           WHEN 'REFUNDED'        THEN 'Refunded'
            ELSE 'Unknown status'
        END AS status_label
-FROM flights
-ORDER BY departure_time;
+FROM orders
+ORDER BY order_date DESC;
 ```
 
 ### Searched CASE (arbitrary conditions)
 
 ```sql
-SELECT first_name, last_name, total_miles,
+SELECT first_name, last_name, loyalty_points,
        CASE
-           WHEN total_miles >= 150000 THEN 'Elite Platinum'
-           WHEN total_miles >= 100000 THEN 'Platinum'
-           WHEN total_miles >= 50000  THEN 'Gold'
-           WHEN total_miles >= 20000  THEN 'Silver'
-           ELSE 'Bronze'
+           WHEN loyalty_points >= 8000 THEN 'platinum'
+           WHEN loyalty_points >= 4000 THEN 'gold'
+           WHEN loyalty_points >= 1000 THEN 'silver'
+           ELSE 'bronze'
        END AS computed_tier,
        tier AS stored_tier
-FROM passengers
-ORDER BY total_miles DESC;
+FROM customers
+ORDER BY loyalty_points DESC;
 -- Compare computed_tier vs stored_tier — are they consistent?
 ```
 
 ### CASE in ORDER BY — custom sort priority
 
 ```sql
-SELECT flight_number, status
-FROM flights
+SELECT order_id, status, order_date
+FROM orders
 ORDER BY
     CASE status
-        WHEN 'delayed'   THEN 1   -- show problems first
-        WHEN 'boarding'  THEN 2
-        WHEN 'scheduled' THEN 3
-        WHEN 'departed'  THEN 4
-        WHEN 'arrived'   THEN 5
-        WHEN 'cancelled' THEN 6
+        WHEN 'PENDING_PAYMENT' THEN 1   -- needs attention first
+        WHEN 'PAID'            THEN 2
+        WHEN 'SHIPPED'         THEN 3
+        WHEN 'REFUNDED'        THEN 4
+        WHEN 'DELIVERED'       THEN 5
+        WHEN 'CANCELLED'       THEN 6
     END,
-    departure_time;
+    order_date;
 ```
 
 ### IIF, NULLIF, COALESCE (shorthand CASE variants)
 
 ```sql
--- IIF(condition, true_val, false_val) — available in SQLite
-SELECT flight_number,
-       IIF(status = 'cancelled', 'N/A', seats_booked || '/' || seats_total) AS capacity_info
-FROM flights;
+-- IIF(condition, true_val, false_val) — available in SQLite (and SQL Server)
+SELECT order_id,
+       IIF(coupon_code IS NULL, 'full price', 'coupon ' || coupon_code) AS pricing
+FROM orders;
 
 -- NULLIF(a, b) — returns NULL if a = b, otherwise a
-SELECT flight_number,
-       seats_booked * 1.0 / NULLIF(seats_total, 0) AS load_factor
-FROM flights;
--- Prevents division-by-zero by returning NULL when seats_total = 0
+SELECT product_id,
+       reserved * 1.0 / NULLIF(on_hand, 0) AS reserved_share
+FROM stock;
+-- Product 22 (the Non-Stick Tawa) has on_hand = 0: NULLIF turns the division by zero into NULL
 
--- COALESCE(a, b, c, ...) — return first non-NULL
-SELECT flight_number,
-       COALESCE(actual_arrival, arrival_time, 'TBD') AS effective_arrival
-FROM flights;
+-- COALESCE(a, b, c, ...) — return the first non-NULL
+SELECT first_name, COALESCE(city, 'Not provided') AS city
+FROM customers;
 ```
 
 ---
@@ -636,21 +667,21 @@ SELECT 'text' || NULL;   -- NULL (concatenation with NULL = NULL)
 ### The only correct way to check for NULL
 
 ```sql
--- Correct:
-SELECT * FROM passengers WHERE email IS NULL;
-SELECT * FROM passengers WHERE email IS NOT NULL;
+-- Correct: 3 customers didn't give a city
+SELECT first_name, last_name FROM customers WHERE city IS NULL;
+SELECT first_name, last_name FROM customers WHERE city IS NOT NULL;
 
--- Wrong — returns no rows because NULL != NULL:
-SELECT * FROM passengers WHERE email = NULL;
+-- Wrong — returns no rows because NULL = NULL is not TRUE:
+SELECT first_name, last_name FROM customers WHERE city = NULL;
 ```
 
 ### COALESCE — handle NULLs with defaults
 
 ```sql
-SELECT passenger_id,
-       COALESCE(total_miles, 0)   AS miles_with_default,
-       COALESCE(tier, 'unranked') AS tier_with_default
-FROM passengers;
+SELECT order_id,
+       COALESCE(coupon_code, 'none') AS coupon,
+       discount
+FROM orders;
 
 -- First non-NULL wins:
 SELECT COALESCE(NULL, NULL, 'third', 'fourth');  -- Returns: 'third'
@@ -659,40 +690,40 @@ SELECT COALESCE(NULL, NULL, 'third', 'fourth');  -- Returns: 'third'
 ### NULLIF — turn a specific value into NULL
 
 ```sql
--- Returns NULL if value equals second argument, else returns value
+-- Returns NULL if the value equals the second argument, else the value
 -- Classic use: safe division
-SELECT route_id,
-       ROUND(CAST(seats_booked AS REAL) / NULLIF(seats_total, 0) * 100, 1) AS load_pct
-FROM flights;
--- When seats_total = 0, returns NULL instead of division-by-zero error
+SELECT product_id,
+       ROUND(reserved * 100.0 / NULLIF(on_hand, 0), 1) AS reserved_pct
+FROM stock;
+-- When on_hand = 0, returns NULL instead of a division-by-zero error
 ```
 
 ### NULLs in aggregate functions
 
 ```sql
--- COUNT(*) counts all rows including NULLs
--- COUNT(column) counts only non-NULL values — silently skips NULLs
+-- COUNT(*) counts all rows; COUNT(column) counts only non-NULL values
 -- SUM, AVG, MIN, MAX all ignore NULLs
 SELECT
-    COUNT(*)               AS total_bookings,
-    COUNT(checked_in)      AS rows_with_check_in,
-    AVG(fare)              AS avg_fare_ignores_nulls,
-    SUM(CASE WHEN checked_in = 1 THEN 1 ELSE 0 END) AS checked_in_count
-FROM bookings;
+    COUNT(*)                     AS total_orders,         -- 117
+    COUNT(coupon_code)           AS orders_with_coupon,   -- 22
+    COUNT(DISTINCT coupon_code)  AS different_coupons,    -- 2
+    AVG(discount)                AS avg_discount_all_orders,
+    SUM(CASE WHEN coupon_code IS NULL THEN 1 ELSE 0 END) AS orders_without_coupon
+FROM orders;
 ```
 
-### IS DISTINCT FROM (PostgreSQL — NULL-safe comparison)
+### IS DISTINCT FROM — NULL-safe comparison
 
 ```sql
--- PostgreSQL:
--- True when values differ, or one is NULL and the other isn't
--- Unlike !=, handles NULL values gracefully
-SELECT * FROM flights WHERE status IS DISTINCT FROM 'cancelled';
--- Returns rows where status != 'cancelled' AND rows where status IS NULL
+-- True when values differ, OR when exactly one side is NULL
+-- (works in PostgreSQL, and in the playground's SQLite too)
+SELECT order_id, coupon_code
+FROM orders
+WHERE coupon_code IS DISTINCT FROM 'DIWALI10';
+-- Includes orders with no coupon at all — "coupon_code <> 'DIWALI10'" would silently drop them
 
 -- Opposite: IS NOT DISTINCT FROM (NULL-safe equals)
-SELECT * FROM flights WHERE status IS NOT DISTINCT FROM 'delayed';
--- Returns rows where status = 'delayed' OR both are NULL
+SELECT order_id FROM orders WHERE coupon_code IS NOT DISTINCT FROM NULL;
 ```
 
 ---
@@ -704,19 +735,20 @@ SELECT * FROM flights WHERE status IS NOT DISTINCT FROM 'delayed';
 | Type | Storage | Range | Use case |
 |------|---------|-------|----------|
 | `SMALLINT` | 2 bytes | ±32,767 | Small enumerations |
-| `INTEGER` | 4 bytes | ±2.1 billion | IDs, counts, years |
-| `BIGINT` | 8 bytes | ±9.2 quintillion | Large IDs, Unix timestamps |
-| `NUMERIC(p,s)` | Variable | Exact | **Money** — never use FLOAT for currency |
-| `REAL` | 4 bytes | ~6 sig digits | Physics, stats (approximate) |
+| `INTEGER` | 4 bytes | ±2.1 billion | IDs, counts, quantities |
+| `BIGINT` | 8 bytes | ±9.2 quintillion | Large IDs, **money in paise** (Chapter 4) |
+| `NUMERIC(p,s)` | Variable | Exact | **Money in rupees** — never use FLOAT for currency |
+| `REAL` | 4 bytes | ~6 sig digits | Measurements, statistics (approximate) |
 | `DOUBLE PRECISION` | 8 bytes | ~15 sig digits | High-precision floats |
 
 ```sql
+-- postgres
 -- Numeric precision matters for money:
-SELECT 0.1 + 0.2;             -- 0.30000000000000004 (FLOAT!)
-SELECT 0.1::NUMERIC + 0.2;    -- 0.3 (EXACT)
+SELECT 0.1::float8 + 0.2::float8;   -- 0.30000000000000004 (binary floating point!)
+SELECT 0.1::NUMERIC + 0.2;          -- 0.3 (exact)
 
--- Use NUMERIC(10,2) for INR amounts:
--- Up to ₹99,999,999.99, always exact, two decimal places
+-- ShopNorth's production choice: integer paise in BIGINT columns (subtotal_paise, total_paise),
+-- so all money arithmetic is exact integer math. NUMERIC(12,2) for rupees is the other safe option.
 ```
 
 ### Text types
@@ -731,45 +763,49 @@ SELECT 0.1::NUMERIC + 0.2;    -- 0.3 (EXACT)
 
 | Type | Example | Use |
 |------|---------|-----|
-| `DATE` | `2025-06-01` | Date only (no time) |
-| `TIME` | `14:30:00` | Time only (no date) |
-| `TIMESTAMP` | `2025-06-01 14:30:00` | Without timezone |
-| `TIMESTAMPTZ` | `2025-06-01 14:30:00+05:30` | **With timezone — use this** |
-| `INTERVAL` | `3 hours 30 minutes` | Duration between two times |
+| `DATE` | `2026-11-07` | Date only (no time) |
+| `TIME` | `20:00:00` | Time only (no date) |
+| `TIMESTAMP` | `2026-11-07 20:00:00` | Without timezone |
+| `TIMESTAMPTZ` | `2026-11-07 20:00:00+05:30` | **With timezone — use this** |
+| `INTERVAL` | `15 minutes` | Duration between two times |
 
 ### Boolean (PostgreSQL)
 
 ```sql
+-- postgres
 -- PostgreSQL has a real BOOLEAN type: TRUE, FALSE, NULL
-SELECT * FROM bookings WHERE checked_in = TRUE;
-SELECT * FROM bookings WHERE checked_in;    -- same as = TRUE
+SELECT * FROM customers WHERE is_verified = TRUE;
+SELECT * FROM customers WHERE is_verified;       -- same as = TRUE
 
--- SQLite uses 1/0 integers (playground)
-SELECT * FROM bookings WHERE checked_in = 1;
+-- SQLite (the playground) has no BOOLEAN type: comparisons return 1 or 0
 ```
 
 ### JSONB — PostgreSQL's superpower
 
 ```sql
--- PostgreSQL JSONB: binary JSON, indexed, queryable
-CREATE TABLE flight_extras (
-    flight_id  INTEGER,
-    details    JSONB
+-- postgres
+-- PostgreSQL JSONB: binary JSON, indexed, queryable — perfect for product specifications
+-- that differ by category (a fan has blade count, a kettle has capacity)
+CREATE TABLE product_specs (
+    product_id INTEGER PRIMARY KEY,
+    specs      JSONB NOT NULL
 );
 
-INSERT INTO flight_extras VALUES
-    (1, '{"gate": "B22", "meal": "veg", "delay_reason": null}');
+INSERT INTO product_specs VALUES
+    (16, '{"wattage": 750, "jars": 3, "colour": "white"}'),
+    (18, '{"wattage": 1500, "capacity_l": 1.5, "auto_off": true}');
 
 -- Query JSON fields
-SELECT details->>'gate'  AS gate,
-       details->>'meal'  AS meal
-FROM flight_extras;
+SELECT product_id,
+       specs->>'wattage' AS wattage,
+       specs->>'colour'  AS colour
+FROM product_specs;
 
 -- GIN index for fast JSONB search
-CREATE INDEX idx_extras_details ON flight_extras USING GIN(details);
+CREATE INDEX idx_specs ON product_specs USING GIN (specs);
 
 -- Contains operator @>
-SELECT * FROM flight_extras WHERE details @> '{"meal": "veg"}';
+SELECT product_id FROM product_specs WHERE specs @> '{"auto_off": true}';
 ```
 
 ---
@@ -780,58 +816,59 @@ SELECT * FROM flight_extras WHERE details @> '{"meal": "veg"}';
 
 ```sql
 -- BAD: fragile, wasteful
-SELECT * FROM passengers WHERE tier = 'gold';
+SELECT * FROM customers WHERE tier = 'gold';
 
 -- GOOD: explicit, self-documenting
-SELECT passenger_id, first_name, last_name, email, tier, total_miles
-FROM passengers WHERE tier = 'gold';
+SELECT customer_id, first_name, last_name, email, tier, loyalty_points
+FROM customers WHERE tier = 'gold';
 ```
 
 ### 2. Integer division is silent in SQL
 
 ```sql
-SELECT 7 / 2;       -- Returns 3, not 3.5 (integer division!)
-SELECT 7.0 / 2;     -- Returns 3.5
-SELECT 7 * 1.0 / 2; -- Returns 3.5
-SELECT 7::NUMERIC / 2; -- PostgreSQL cast syntax
+SELECT 7 / 2;          -- Returns 3, not 3.5 (integer division!)
+SELECT 7.0 / 2;        -- Returns 3.5
+SELECT 7 * 1.0 / 2;    -- Returns 3.5
 ```
 
 ### 3. String comparison is case-sensitive in PostgreSQL
 
 ```sql
--- 'Delhi' != 'delhi' != 'DELHI' in PostgreSQL
+-- postgres
+-- 'Mumbai' != 'mumbai' != 'MUMBAI' in PostgreSQL
 -- Use LOWER() or ILIKE for case-insensitive search:
-SELECT * FROM airports WHERE LOWER(city) = 'delhi';
-SELECT * FROM airports WHERE city ILIKE 'delhi';  -- PostgreSQL only
+SELECT * FROM customers WHERE LOWER(city) = 'mumbai';
+SELECT * FROM customers WHERE city ILIKE 'mumbai';
 ```
 
 ### 4. OFFSET is slow at scale — use keyset pagination
 
 ```sql
 -- BAD: scans 10,000 rows to discard them
-SELECT * FROM bookings ORDER BY booking_id LIMIT 10 OFFSET 10000;
+SELECT * FROM orders ORDER BY order_id LIMIT 10 OFFSET 10000;
 
--- GOOD: uses index, constant time
-SELECT * FROM bookings
-WHERE booking_id > 10000  -- last seen ID
-ORDER BY booking_id LIMIT 10;
+-- GOOD: uses the primary key index, constant time
+SELECT * FROM orders
+WHERE order_id > 10000   -- last seen ID
+ORDER BY order_id LIMIT 10;
 ```
 
 ### 5. Use EXPLAIN ANALYZE to understand what PostgreSQL actually does
 
 ```sql
--- PostgreSQL:
-EXPLAIN ANALYZE SELECT * FROM bookings WHERE passenger_id = 5;
+-- postgres
+EXPLAIN ANALYZE SELECT * FROM orders WHERE customer_id = 5;
 -- Shows: Seq Scan vs Index Scan, actual rows, execution time
--- Everything you write should have an EXPLAIN ANALYZE story
+-- Every important query should have an EXPLAIN ANALYZE story (see Indexing & Query Optimization)
 ```
 
-### 6. Always quote table/column names in double quotes if they conflict with keywords
+### 6. Quote identifiers in double quotes if they clash with keywords
 
 ```sql
--- Avoid reserved words as column names
--- If you must:
-SELECT "order", "group", "user" FROM some_table;  -- double quotes
+-- postgres
+-- Avoid reserved words as table or column names ("order", "group", "user").
+-- ShopNorth's table is "orders" for exactly this reason. If you must:
+SELECT "order", "group", "user" FROM some_table;   -- double quotes
 -- NOT single quotes — those are for string literals
 ```
 
@@ -849,7 +886,7 @@ SELECT "order", "group", "user" FROM some_table;  -- double quotes
 
 <div class="callout-scenario">
 
-**Scenario**: An API endpoint runs `SELECT * FROM bookings WHERE passenger_id = ?` and serializes every column. After a migration adds a `payment_token` column, the token starts appearing in API responses. **Decision**: `SELECT *` couples your code to the table's current shape: new columns leak into responses, extra data is transferred, and covering indexes can't be used. Select explicit columns (or map to a DTO projection) so schema changes are deliberate.
+**Scenario**: An API endpoint runs `SELECT * FROM orders WHERE customer_id = ?` and serializes every column. After a migration adds a `payment_token` column, the token starts appearing in API responses. **Decision**: `SELECT *` couples your code to the table's current shape: new columns leak into responses, extra data is transferred, and covering indexes can't be used. Select explicit columns (or map to a DTO projection) so schema changes are deliberate.
 
 </div>
 
@@ -859,44 +896,48 @@ Run these in the **SQL Playground** at the top of this page.
 
 ### 🟢 Low — Build the reflexes
 
-**L1.** List all flights with status `'scheduled'`, showing flight number, departure time, and aircraft, earliest first.
+**L1.** List all orders with status `'SHIPPED'`, showing the order ID, order date, and payment method, earliest first.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT flight_number, departure_time, aircraft
-FROM flights
-WHERE status = 'scheduled'
-ORDER BY departure_time;
+SELECT order_id, order_date, payment_method
+FROM orders
+WHERE status = 'SHIPPED'
+ORDER BY order_date;
 ```
+
+13 orders — almost all from the sale night of 7 November.
 
 </details>
 
-**L2.** Find passengers in the `gold` or `platinum` tier with more than 50,000 miles, highest miles first.
+**L2.** Find customers in the `gold` or `platinum` tier with more than 4,000 loyalty points, highest points first.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT first_name || ' ' || last_name AS passenger, tier, total_miles
-FROM passengers
+SELECT first_name || ' ' || last_name AS customer, tier, loyalty_points
+FROM customers
 WHERE tier IN ('gold', 'platinum')
-  AND total_miles > 50000
-ORDER BY total_miles DESC;
+  AND loyalty_points > 4000
+ORDER BY loyalty_points DESC;
 ```
+
+Seven customers, led by Myra Joshi (12,500 points).
 
 </details>
 
-**L3.** Show the 5 most expensive bookings with their class and fare.
+**L3.** Show the 5 most expensive products with their price and MRP.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT booking_id, class, fare
-FROM bookings
-ORDER BY fare DESC
+SELECT name, price, mrp
+FROM products
+ORDER BY price DESC
 LIMIT 5;
 ```
 
@@ -906,38 +947,37 @@ In PostgreSQL you may also see `FETCH FIRST 5 ROWS ONLY` (standard SQL).
 
 ### 🟡 Medium — Apply it
 
-**M1.** Label each flight's occupancy as `'FULL'` (≥ 95% of seats booked), `'BUSY'` (≥ 70%), or `'OPEN'`, with the occupancy percentage rounded to one decimal.
+**M1.** Label each product's stock as `'OUT OF STOCK'` (nothing available), `'LOW'` (fewer than 20 available), or `'OK'`, where available = `on_hand − reserved`. Show the product ID, the available units, and the label, lowest stock first.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT flight_number,
-       seats_booked, seats_total,
-       ROUND(100.0 * seats_booked / seats_total, 1) AS occupancy_pct,
+SELECT product_id,
+       on_hand - reserved AS available,
        CASE
-         WHEN 1.0 * seats_booked / seats_total >= 0.95 THEN 'FULL'
-         WHEN 1.0 * seats_booked / seats_total >= 0.70 THEN 'BUSY'
-         ELSE 'OPEN'
-       END AS load_label
-FROM flights
-ORDER BY occupancy_pct DESC;
+         WHEN on_hand - reserved = 0  THEN 'OUT OF STOCK'
+         WHEN on_hand - reserved < 20 THEN 'LOW'
+         ELSE 'OK'
+       END AS stock_label
+FROM stock
+ORDER BY available;
 ```
 
-Multiplying by `100.0` / `1.0` avoids **integer division** (`162 / 168` is `0` in integer arithmetic).
+Product 22 (the Non-Stick Tawa) is out of stock; products 15, 20, and 11 (robot vacuum, water purifier, monitor) are low. The CASE branches are checked top to bottom, so the order of the `WHEN`s matters. (Joining `products` to show names comes in `sql-joins`.)
 
 </details>
 
-**M2.** Find passengers whose email is on the `example.com` domain and who joined in 2020, sorted by last name.
+**M2.** Find customers whose email is on the `example.com` domain and who joined in the first quarter of 2026, sorted by last name.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT first_name, last_name, email, joined_date
-FROM passengers
+SELECT first_name, last_name, email, joined_on
+FROM customers
 WHERE email LIKE '%@example.com'
-  AND joined_date >= '2020-01-01' AND joined_date < '2021-01-01'
+  AND joined_on >= '2026-01-01' AND joined_on < '2026-04-01'
 ORDER BY last_name;
 ```
 
@@ -945,68 +985,69 @@ The date range (instead of a function on the column) keeps the filter index-frie
 
 </details>
 
-**M3.** Show bookings that are not `'confirmed'` together with the reason category: `'cancelled'` → "Cancelled by user", `'refunded'` → "Refunded", anything else → "Needs review".
+**M3.** Show every order that isn't `'DELIVERED'` with a reason: `'CANCELLED'` → "Cancelled", `'REFUNDED'` → "Refunded", `'PENDING_PAYMENT'` → "Awaiting payment", anything else → "In progress".
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT booking_id, status,
+SELECT order_id, status,
        CASE status
-         WHEN 'cancelled' THEN 'Cancelled by user'
-         WHEN 'refunded'  THEN 'Refunded'
-         ELSE 'Needs review'
+         WHEN 'CANCELLED'       THEN 'Cancelled'
+         WHEN 'REFUNDED'        THEN 'Refunded'
+         WHEN 'PENDING_PAYMENT' THEN 'Awaiting payment'
+         ELSE 'In progress'
        END AS reason
-FROM bookings
-WHERE status <> 'confirmed';
+FROM orders
+WHERE status <> 'DELIVERED'
+ORDER BY order_id;
 ```
 
-Note: `status <> 'confirmed'` excludes rows where `status IS NULL`; add `OR status IS NULL` if NULL statuses are possible.
+Note: `status <> 'DELIVERED'` excludes rows where `status IS NULL`; add `OR status IS NULL` if NULL statuses were possible (here the column is `NOT NULL`).
 
 </details>
 
 ### 🔴 High — Think like a senior
 
-**H1.** A product manager asks for "all bookings from last month". Write a query that's correct regardless of time-of-day values, explain the pitfalls, and make it index-friendly.
+**H1.** Ananya asks for "all orders from last month" (it's November 2026). Write a query that's correct regardless of the time-of-day values, explain the pitfalls, and make it index-friendly.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
--- PostgreSQL version (half-open range on the raw column):
--- WHERE booking_date >= date_trunc('month', now()) - interval '1 month'
---   AND booking_date <  date_trunc('month', now())
-
--- Playground (SQLite) version for a fixed month:
-SELECT booking_id, booking_date, fare
-FROM bookings
-WHERE booking_date >= '2025-05-01'
-  AND booking_date <  '2025-06-01'
-ORDER BY booking_date;
+-- Playground (SQLite) version for a fixed month — a half-open range on the raw column:
+SELECT order_id, order_date, total_amount
+FROM orders
+WHERE order_date >= '2026-10-01'
+  AND order_date <  '2026-11-01'
+ORDER BY order_date;
+-- PostgreSQL version:
+--   WHERE order_date >= date_trunc('month', now()) - interval '1 month'
+--     AND order_date <  date_trunc('month', now())
 ```
 
-Pitfalls: `BETWEEN '2025-05-01' AND '2025-05-31'` misses bookings on May 31 after midnight (timestamps); `EXTRACT(MONTH FROM booking_date) = 5` is non-sargable (no index use) and ignores the year; time zones — "last month" for an Indian business means IST boundaries, so convert explicitly if timestamps are stored in UTC. Always use a half-open range `[start, next_start)`.
+24 orders. Pitfalls: `BETWEEN '2026-10-01' AND '2026-10-31'` misses orders on 31 October after midnight (timestamps); `EXTRACT(MONTH FROM order_date) = 10` is non-sargable (no index use) and ignores the year; time zones — "last month" for an Indian store means IST boundaries, so convert explicitly if timestamps are stored in UTC. Always use a half-open range `[start, next_start)`.
 
 </details>
 
-**H2.** A query `SELECT * FROM passengers WHERE LOWER(email) = LOWER(?)` is slow on 20M rows, and duplicates exist that differ only by case. Propose a complete fix.
+**H2.** A query `SELECT * FROM customers WHERE LOWER(email) = LOWER(?)` is slow on 20 million rows, and duplicate accounts exist whose emails differ only by case. Propose a complete fix.
 
 <details>
 <summary>Show answer</summary>
 
-Data: normalize emails at write time (store lowercase, trimmed) and deduplicate existing rows after merging accounts carefully. Constraint: a unique index on the normalized value — in PostgreSQL `CREATE UNIQUE INDEX ON passengers (LOWER(email));` (expression index) or the `citext` type — which also makes `WHERE LOWER(email) = LOWER(?)` fast. Query: select only needed columns. Application: normalize input before querying. This turns a slow query and a data-quality bug into one enforced rule.
+Data: normalize emails at write time (store lowercase, trimmed) and deduplicate existing accounts — merging their orders carefully. Constraint: a unique index on the normalized value — in PostgreSQL `CREATE UNIQUE INDEX ON customers (LOWER(email));` (an expression index) or the `citext` type — which also makes `WHERE LOWER(email) = LOWER(?)` fast. Query: select only the needed columns. Application: normalize input before querying. This turns a slow query and a data-quality bug into one enforced rule.
 
 </details>
 
-## 🛠️ Mini Project — Airline Operations Report Pack
+## 🛠️ Mini Project — ShopNorth Daily Report Pack
 
 **Goal**: Write a set of production-style SQL reports against the playground schema, then port them to PostgreSQL. 1 evening.
 
 **Build**
 
-1. In the playground, write 8 reports: today's departures board; flights over 90% full; platinum passengers who haven't booked in 60 days; cancelled/refunded bookings with reasons; busiest aircraft types; bookings by class; passengers missing contact data; fares above the average for their class (preview of subqueries).
-2. Load the same schema and data into PostgreSQL (Docker) and run them there; note any syntax differences (date functions, `LIMIT` vs `FETCH`, string functions).
-3. Save them as versioned `.sql` files with a header comment: purpose, owner, expected runtime, and indexes they rely on.
+1. In the playground, write 8 reports: today's orders board (from the latest date in the data); orders waiting for payment; platinum customers who haven't ordered in 60 days; cancelled and refunded orders with labels; products that are low or out of stock; orders by payment method; customers missing a city; products priced above their category's average (a preview of subqueries).
+2. Load the same schema and data into PostgreSQL (Docker) and run them there; note any syntax differences (date functions, `LIMIT` vs `FETCH`, `ILIKE`, `NULLS LAST` defaults).
+3. Save them as versioned `.sql` files with a header comment: purpose, owner, expected runtime, and the indexes they rely on.
 4. For two reports, run `EXPLAIN` in PostgreSQL and add an index that improves them.
 
 **Acceptance criteria**: every report has explicit columns (no `SELECT *`), NULL-safe filters, half-open date ranges, and a note of the business question it answers.
@@ -1027,7 +1068,7 @@ WHERE filters individual rows before any aggregation happens. HAVING filters gro
 
 **Q: "Why should you avoid `SELECT *`?"**
 
-Three reasons. First, network waste — you transmit every column even if the application uses two. At scale this is significant. Second, fragility — if someone adds a column, renames a column, or reorders them, code relying on SELECT * may break silently or return unexpected data. Third, it prevents covering indexes — a query like SELECT id, email FROM users can be answered entirely from an index on (id, email) without touching the main table. SELECT * forces a heap lookup for every row. In interviews, I'd also mention it hides intent — explicit column lists document what the query actually needs.
+Three reasons. First, network waste — you transmit every column even if the application uses two. At scale this is significant. Second, fragility — if someone adds a column, renames a column, or reorders them, code relying on SELECT * may break silently or return unexpected data, including sensitive new columns. Third, it prevents covering indexes — a query like SELECT id, email FROM customers can be answered entirely from an index on (id, email) without touching the main table. SELECT * forces a table lookup for every row. In interviews, I'd also mention it hides intent — explicit column lists document what the query actually needs.
 
 </div>
 
@@ -1035,7 +1076,7 @@ Three reasons. First, network waste — you transmit every column even if the ap
 
 **Q: "Explain NULL behaviour in SQL. Why is NULL != NULL?"**
 
-NULL in SQL means 'unknown' or 'missing' — it's not a value, it's the absence of a value. Because it's unknown, any comparison involving NULL returns UNKNOWN, not TRUE or FALSE. NULL = NULL asks 'is unknown equal to unknown?' — since you don't know what either is, you can't say yes. SQL uses three-valued logic: TRUE, FALSE, and UNKNOWN. A WHERE clause only passes rows where the condition is TRUE — UNKNOWN fails just like FALSE. The correct operators for NULL are IS NULL and IS NOT NULL. In PostgreSQL you also have IS DISTINCT FROM for NULL-safe equality. The most dangerous consequence: NOT IN with a subquery that returns NULLs makes NOT IN return zero rows, because the expression evaluates to UNKNOWN.
+NULL in SQL means 'unknown' or 'missing' — it's not a value, it's the absence of a value. Because it's unknown, any comparison involving NULL returns UNKNOWN, not TRUE or FALSE. NULL = NULL asks 'is unknown equal to unknown?' — since you don't know what either is, you can't say yes. SQL uses three-valued logic: TRUE, FALSE, and UNKNOWN. A WHERE clause only passes rows where the condition is TRUE — UNKNOWN fails just like FALSE. The correct operators for NULL are IS NULL and IS NOT NULL, and IS DISTINCT FROM gives NULL-safe comparison. The most dangerous consequence: NOT IN with a subquery that returns NULLs makes NOT IN return zero rows, because the expression evaluates to UNKNOWN.
 
 </div>
 
@@ -1059,16 +1100,16 @@ BETWEEN a AND b is exactly equivalent to val >= a AND val <= b. If val is NULL, 
 
 ## Your Practice Checklist
 
-- [ ] Run `SELECT * FROM airlines` and understand every column
-- [ ] Query all flights NOT in 'scheduled' or 'arrived' status
-- [ ] Use CASE to label flights as 'On Time', 'Running Late', or 'Done'
-- [ ] Find passengers whose last name starts with 'S' — using LIKE
-- [ ] Use COALESCE to replace NULL with a default value
+- [ ] Run `SELECT * FROM products` and understand every column
+- [ ] Query all orders NOT in `'DELIVERED'` or `'CANCELLED'` status
+- [ ] Use CASE to label orders as "Waiting", "On the way", or "Done"
+- [ ] Find customers whose last name starts with 'S' — using LIKE
+- [ ] Use COALESCE to show "Not provided" for customers without a city
 - [ ] Write ORDER BY that sorts by two columns in different directions
-- [ ] Use BETWEEN for a numeric range on total_miles
+- [ ] Use BETWEEN for a price range
 - [ ] Combine AND + OR with parentheses and verify operator precedence
-- [ ] Calculate load factor (seats_booked / seats_total) as a percentage
-- [ ] Use IS NULL to find any rows where a field is missing
+- [ ] Calculate each product's discount from MRP as a percentage
+- [ ] Use IS NULL to find products without a launch date
 
 ## Related Topics
 
@@ -1083,7 +1124,7 @@ BETWEEN a AND b is exactly equivalent to val >= a AND val <= b. If val is NULL, 
 
 <div class="callout-journey">
 
-🛒 **ShopNorth Journey** — ShopNorth's 'my orders' page and daily reports start with exactly these queries.
+🛒 **ShopNorth Journey** — The playground on this page is a small copy of ShopNorth's database. ShopNorth's "my orders" page and daily reports start with exactly these queries.
 
 **Continue the story:** [Chapter 4 · Data Model & SQL](/tutorials/journey-04-data-sql) · **New here?** [Start the journey](/tutorials/journey-start)
 

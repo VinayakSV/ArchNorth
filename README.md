@@ -630,7 +630,7 @@ Tutorials may reference third-party technologies (Redis, Kafka, Spring, AWS, etc
 
 ### Fictional Examples
 
-ShopNorth, the company in the ShopNorth Journey, is fictional, as are the other example companies, people, and sample data (including the SQL playground's airline data). Any resemblance to real companies or people is coincidental. Interview questions are original practice questions, not questions taken from any company's interviews.
+ShopNorth, the company in the ShopNorth Journey, is fictional, as are the other example companies, people, and sample data (including the SQL playground's ShopNorth store data). Any resemblance to real companies or people is coincidental. Interview questions are original practice questions, not questions taken from any company's interviews.
 
 ### Rights Concerns
 

@@ -8,7 +8,7 @@
 </div>
 <!-- sdlc-stage:end -->
 
-> **Use the SQL Playground above** — all queries run against the airline database. Joins are the foundation of relational databases. Master them here.
+> **Use the SQL Playground above** — all queries run against ShopNorth's database (products, customers, orders, order items, reviews). Joins are the foundation of relational databases. Master them here.
 
 ---
 
@@ -26,23 +26,23 @@
 10. [JOIN vs Subquery — When to Use Which](#10-join-vs-subquery)
 11. [Performance — How Joins Execute](#11-performance)
 12. [Common Mistakes](#12-common-mistakes)
-13. [Interview Questions](#13-interview-questions)
 
 ---
 
 ## 1. Why Joins Exist
 
-Relational databases store data in **normalised** form — each fact in exactly one place. A passenger's name is stored once in `passengers`, not repeated in every booking row. A flight's departure time is stored once in `flights`, not in every booking.
+Relational databases store data in **normalised** form — each fact in exactly one place. A customer's name is stored once in `customers`, not repeated in every order. A product's price is stored once in `products`; each order line stores only the `product_id` and the price actually paid.
 
 To answer questions that span multiple tables, you need to **join** them back together.
 
 ```
-Question: "Which passengers have bookings on flight AI101?"
+Question: "Which customers bought the noise-cancelling headphones on sale night?"
 
 Answer requires joining:
-  bookings (has passenger_id + flight_id) 
-    + passengers (has passenger name)
-    + flights (has flight_number)
+  order_items (has order_id + product_id)
+    + orders     (has customer_id + order_date)
+    + customers  (has the customer's name)
+    + products   (has the product's name)
 ```
 
 The fundamental idea: find rows in two tables where a column value matches (usually a foreign key → primary key relationship).
@@ -82,79 +82,68 @@ Returns rows where the join condition is TRUE in **both** tables. Rows without a
 ### Basic syntax
 
 ```sql
-SELECT f.flight_number, f.status, f.departure_time,
-       r.distance_km
-FROM flights f
-INNER JOIN routes r ON f.route_id = r.route_id
-ORDER BY f.departure_time;
+SELECT o.order_id, o.order_date, o.status,
+       c.first_name || ' ' || c.last_name AS customer
+FROM orders o
+INNER JOIN customers c ON c.customer_id = o.customer_id
+ORDER BY o.order_date DESC;
 ```
 
 `INNER` is optional — `JOIN` alone means `INNER JOIN`. Both are identical.
 
-### Join flights with their origin and destination airports
+### The same table in two roles: a category and its parent
 
 ```sql
-SELECT f.flight_number,
-       f.status,
-       a_origin.iata_code  AS origin,
-       a_dest.iata_code    AS destination,
-       a_origin.city       AS from_city,
-       a_dest.city         AS to_city,
-       r.distance_km
-FROM flights f
-JOIN routes   r        ON f.route_id   = r.route_id
-JOIN airports a_origin ON r.origin_id  = a_origin.airport_id
-JOIN airports a_dest   ON r.dest_id    = a_dest.airport_id
-ORDER BY f.departure_time;
+SELECT p.name            AS product,
+       cat.name          AS category,
+       parent.name       AS parent_category
+FROM products p
+JOIN categories cat         ON cat.category_id = p.category_id
+LEFT JOIN categories parent ON parent.category_id = cat.parent_id
+ORDER BY parent_category, category, product;
 ```
 
-Note: `airports` is joined twice with different aliases (`a_origin`, `a_dest`). This is normal and necessary when the same table plays two different roles.
+Note: `categories` is joined twice with different aliases (`cat`, `parent`). This is normal and necessary when the same table plays two different roles. `LEFT JOIN` keeps categories that have no parent.
 
-### Add the airline
+### Add the brand
 
 ```sql
-SELECT al.code         AS airline,
-       f.flight_number,
-       a1.iata_code    AS origin,
-       a2.iata_code    AS dest,
-       f.status,
-       f.seats_booked,
-       f.seats_total,
-       ROUND(CAST(f.seats_booked AS REAL) / f.seats_total * 100, 1) AS load_pct
-FROM flights f
-JOIN routes   r  ON f.route_id  = r.route_id
-JOIN airlines al ON r.airline_id = al.airline_id
-JOIN airports a1 ON r.origin_id  = a1.airport_id
-JOIN airports a2 ON r.dest_id    = a2.airport_id
-WHERE f.status != 'cancelled'
-ORDER BY load_pct DESC;
+SELECT p.sku,
+       p.name    AS product,
+       b.name    AS brand,
+       b.country AS brand_country,
+       p.price,
+       p.mrp
+FROM products p
+JOIN brands b ON b.brand_id = p.brand_id
+ORDER BY b.name, p.price DESC;
 ```
 
-### Full booking details (all 5 tables joined)
+### Full order-line details (6 tables joined)
 
 ```sql
-SELECT b.booking_id,
-       p.first_name || ' ' || p.last_name AS passenger,
-       p.tier,
-       al.code || f.flight_number         AS flight,
-       a1.iata_code || '→' || a2.iata_code AS route,
-       b.class,
-       b.fare,
-       b.status AS booking_status
-FROM bookings b
-JOIN passengers p  ON b.passenger_id = p.passenger_id
-JOIN flights    f  ON b.flight_id    = f.flight_id
-JOIN routes     r  ON f.route_id     = r.route_id
-JOIN airlines  al  ON r.airline_id   = al.airline_id
-JOIN airports  a1  ON r.origin_id    = a1.airport_id
-JOIN airports  a2  ON r.dest_id      = a2.airport_id
-ORDER BY b.fare DESC
+SELECT o.order_id,
+       c.first_name || ' ' || c.last_name AS customer,
+       c.tier,
+       p.name     AS product,
+       b.name     AS brand,
+       cat.name   AS category,
+       i.quantity,
+       i.unit_price,
+       o.status   AS order_status
+FROM order_items i
+JOIN orders     o   ON o.order_id     = i.order_id
+JOIN customers  c   ON c.customer_id  = o.customer_id
+JOIN products   p   ON p.product_id   = i.product_id
+JOIN brands     b   ON b.brand_id     = p.brand_id
+JOIN categories cat ON cat.category_id = p.category_id
+ORDER BY i.quantity * i.unit_price DESC
 LIMIT 15;
 ```
 
 <div class="callout-tip">
 
-**Column naming collision**: when two tables have a column with the same name (e.g., both have `status`), you MUST qualify them with the table alias: `b.status`, `f.status`. Unqualified column names in a join cause an "ambiguous column" error.
+**Column naming collision**: when two tables have a column with the same name (here `products`, `brands`, and `categories` all have `name`), you MUST qualify them with the table alias: `p.name`, `b.name`, `cat.name`. Unqualified column names in a join cause an "ambiguous column" error.
 
 </div>
 
@@ -173,56 +162,53 @@ id  name       id  data        left.id  left.name  right.data
 3   Carol                      3        Carol      Y
 ```
 
-### Which flights have no bookings?
+### Which products have never been ordered?
 
 ```sql
-SELECT f.flight_number,
-       f.status,
-       f.seats_total,
-       COUNT(b.booking_id) AS booking_count
-FROM flights f
-LEFT JOIN bookings b ON b.flight_id = f.flight_id
-GROUP BY f.flight_id, f.flight_number, f.status, f.seats_total
-ORDER BY booking_count ASC;
--- Flights with 0 bookings appear with booking_count = 0
--- (the LEFT JOIN gives NULL for b.booking_id, COUNT ignores NULLs)
+SELECT p.product_id,
+       p.name,
+       COUNT(i.order_item_id) AS times_ordered
+FROM products p
+LEFT JOIN order_items i ON i.product_id = p.product_id
+GROUP BY p.product_id, p.name
+ORDER BY times_ordered ASC;
+-- The Robot Vacuum Cleaner and the BLDC Ceiling Fan appear with times_ordered = 0
+-- (the LEFT JOIN gives NULL for i.order_item_id, and COUNT ignores NULLs)
 ```
 
-### Find passengers who have never made a booking
+### Find customers who have never placed an order
 
 ```sql
-SELECT p.passenger_id,
-       p.first_name || ' ' || p.last_name AS passenger,
-       p.tier,
-       p.total_miles
-FROM passengers p
-LEFT JOIN bookings b ON b.passenger_id = p.passenger_id
-WHERE b.booking_id IS NULL;
--- The IS NULL filter is the key pattern for "find rows with no match"
--- Only rows with no bookings will have NULL for b.booking_id after the LEFT JOIN
+SELECT c.customer_id,
+       c.first_name || ' ' || c.last_name AS customer,
+       c.joined_on
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.customer_id
+WHERE o.order_id IS NULL;
+-- Returns 5 recent sign-ups: Meher Sethi, Rudra Mishra, Siya Verma, Laksh Chawla, Avni Hegde
 ```
 
-This `LEFT JOIN ... WHERE right_table.col IS NULL` pattern is the canonical way to find "rows in A with no match in B" — more efficient than `NOT IN` and safer than `NOT EXISTS` in some cases.
+This `LEFT JOIN ... WHERE right_table.key IS NULL` pattern — an **anti-join** — is a standard way to find "rows in A with no match in B". `NOT EXISTS` expresses the same thing and is often clearer (see `sql-subqueries-cte`).
 
 ### LEFT JOIN with filtering
 
 ```sql
--- CAREFUL: WHERE clause on right table turns LEFT JOIN into INNER JOIN
+-- CAREFUL: a WHERE clause on the right table turns a LEFT JOIN into an INNER JOIN.
 -- This is a very common bug:
 
--- BUG: filters OUT unmatched rows (turned into INNER JOIN)
-SELECT p.first_name, b.fare
-FROM passengers p
-LEFT JOIN bookings b ON b.passenger_id = p.passenger_id
-WHERE b.class = 'business';     -- ← This kills the LEFT JOIN!
--- Passengers with no bookings disappear because b.class IS NULL, not 'business'
+-- BUG: filters OUT customers without cash-on-delivery orders
+SELECT c.first_name, o.order_id
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.customer_id
+WHERE o.payment_method = 'COD';     -- ← This kills the LEFT JOIN!
+-- 15 rows: customers without a COD order disappear, because o.payment_method is NULL for them
 
 -- CORRECT: filter in the ON clause — keeps unmatched rows
-SELECT p.first_name, b.fare
-FROM passengers p
-LEFT JOIN bookings b ON b.passenger_id = p.passenger_id
-                     AND b.class = 'business';
--- Now all passengers appear; fare is NULL for those without business bookings
+SELECT c.first_name, o.order_id
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.customer_id
+                  AND o.payment_method = 'COD';
+-- Now every customer appears; order_id is NULL for those without COD orders
 ```
 
 <div class="callout-warn">
@@ -238,54 +224,53 @@ LEFT JOIN bookings b ON b.passenger_id = p.passenger_id
 `RIGHT JOIN` is the mirror of `LEFT JOIN` — it preserves all rows from the right table. It's rarely used in practice because you can always rewrite a RIGHT JOIN as a LEFT JOIN by swapping table order.
 
 ```sql
--- These two queries produce identical results:
+-- These two queries produce the same rows:
 
--- RIGHT JOIN
-SELECT al.name, f.flight_number
-FROM flights f
-RIGHT JOIN airlines al ON f.route_id IN (
-    SELECT route_id FROM routes WHERE airline_id = al.airline_id
-);
+-- RIGHT JOIN: every category, with its products (categories without products get NULL)
+SELECT cat.name AS category, p.name AS product
+FROM products p
+RIGHT JOIN categories cat ON cat.category_id = p.category_id
+ORDER BY cat.name, p.name;
 
--- LEFT JOIN (preferred — more readable)
-SELECT al.name, f.flight_number
-FROM airlines al
-LEFT JOIN routes r ON r.airline_id = al.airline_id
-LEFT JOIN flights f ON f.route_id = r.route_id
-ORDER BY al.name;
--- More explicit and easier to reason about
+-- LEFT JOIN (preferred — reads left to right, "start from categories")
+SELECT cat.name AS category, p.name AS product
+FROM categories cat
+LEFT JOIN products p ON p.category_id = cat.category_id
+ORDER BY cat.name, p.name;
 ```
 
-Most style guides recommend avoiding RIGHT JOIN — always restructure as LEFT JOIN for consistency.
+Most style guides recommend avoiding RIGHT JOIN — always restructure as LEFT JOIN for consistency. (SQLite has supported RIGHT and FULL joins since version 3.39, so both run in the playground.)
 
 ---
 
 ## 6. FULL OUTER JOIN — Preserve Both Sides
 
-Returns all rows from both tables, with NULLs where there's no match on either side.
+Returns all rows from both tables, with NULLs where there's no match on either side. Its classic use is **reconciliation**: comparing two lists that should agree.
+
+The merchandising team planned four flash deals for the Diwali sale. Which planned deals actually sold that night, and what else sold that wasn't planned?
 
 ```sql
--- Show all airlines AND all airports — matched where possible
--- SQLite doesn't support FULL OUTER JOIN natively;
--- PostgreSQL syntax:
-SELECT al.name      AS airline,
-       ap.iata_code AS hub_airport,
-       ap.city
-FROM airlines al
-FULL OUTER JOIN airports ap ON al.hub = ap.iata_code;
--- Airlines without airports (hub not in airports table): NULL on airport side
--- Airports without airlines using them as hub: NULL on airline side
-
--- SQLite workaround with UNION:
-SELECT al.name, ap.iata_code, ap.city
-FROM airlines al LEFT JOIN airports ap ON al.hub = ap.iata_code
-UNION
-SELECT al.name, ap.iata_code, ap.city
-FROM airports ap LEFT JOIN airlines al ON al.hub = ap.iata_code
-WHERE al.airline_id IS NULL;
+WITH planned (sku) AS (
+    VALUES ('HEADPHONE-NC-01'), ('EARBUDS-TWS-02'), ('AIRFRYER-4L'), ('LED-BULB-6PK')
+),
+sold AS (
+    SELECT DISTINCT p.sku
+    FROM order_items i
+    JOIN orders o   ON o.order_id = i.order_id
+    JOIN products p ON p.product_id = i.product_id
+    WHERE o.order_date >= '2026-11-07' AND o.order_date < '2026-11-08'
+)
+SELECT planned.sku AS planned_deal,
+       sold.sku    AS actually_sold
+FROM planned
+FULL OUTER JOIN sold ON sold.sku = planned.sku
+ORDER BY COALESCE(planned.sku, sold.sku);
+-- AIRFRYER-4L | NULL            ← a planned deal that sold nothing
+-- NULL        | BEDSHEET-KING   ← sold, but not a planned deal
+-- EARBUDS-TWS-02 | EARBUDS-TWS-02 ← both
 ```
 
-FULL OUTER JOIN is used for data reconciliation — finding what's in one dataset but not the other, or identifying mismatches.
+For databases without `FULL OUTER JOIN` (MySQL), combine a LEFT JOIN with the unmatched rows of the reverse LEFT JOIN using `UNION ALL`.
 
 ---
 
@@ -294,20 +279,34 @@ FULL OUTER JOIN is used for data reconciliation — finding what's in one datase
 Returns the Cartesian product: every row from the left table paired with every row from the right table. No join condition.
 
 ```sql
--- 5 airlines × 10 airports = 50 rows (all possible airline-airport pairs)
-SELECT al.code, al.name, ap.iata_code, ap.city
-FROM airlines al
-CROSS JOIN airports ap
-ORDER BY al.code, ap.iata_code;
+-- 12 categories × 4 payment methods = 48 rows
+WITH payment_methods (method) AS (
+    VALUES ('UPI'), ('CARD'), ('NETBANKING'), ('COD')
+)
+SELECT cat.name AS category, pm.method
+FROM categories cat
+CROSS JOIN payment_methods pm
+ORDER BY cat.name, pm.method;
+```
 
--- Practical use: generate a calendar or test data
--- Generate seat labels: rows A-D × numbers 1-30
-SELECT r.row_num || c.col_letter AS seat_label
-FROM (VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),
-             (11),(12),(13),(14),(15),(16),(17),(18),(19),(20),
-             (21),(22),(23),(24),(25),(26),(27),(28),(29),(30)) AS r(row_num)
-CROSS JOIN (VALUES ('A'),('B'),('C'),('D'),('E'),('F')) AS c(col_letter)
-ORDER BY row_num, col_letter;
+The practical use: **a complete report grid**. A plain `GROUP BY` only shows combinations that occurred; a CROSS JOIN builds every combination first, and a LEFT JOIN fills in the numbers, so missing combinations show as 0 instead of disappearing:
+
+```sql
+WITH payment_methods (method) AS (
+    VALUES ('UPI'), ('CARD'), ('NETBANKING'), ('COD')
+),
+sales AS (
+    SELECT p.category_id, o.payment_method, SUM(i.quantity * i.unit_price) AS revenue
+    FROM order_items i
+    JOIN orders o   ON o.order_id = i.order_id
+    JOIN products p ON p.product_id = i.product_id
+    GROUP BY p.category_id, o.payment_method
+)
+SELECT cat.name AS category, pm.method, COALESCE(s.revenue, 0) AS revenue
+FROM categories cat
+CROSS JOIN payment_methods pm
+LEFT JOIN sales s ON s.category_id = cat.category_id AND s.payment_method = pm.method
+ORDER BY cat.name, pm.method;
 ```
 
 Accidental CROSS JOIN (old-style comma join syntax without a WHERE condition) is a common bug that can produce billions of rows.
@@ -318,108 +317,85 @@ Accidental CROSS JOIN (old-style comma join syntax without a WHERE condition) is
 
 Used when rows in a table have a relationship to other rows in the same table (hierarchical data, pairs, etc.).
 
-### Find all passengers with the same nationality as a given passenger
+### Who referred whom
+
+`customers.referred_by` points to another customer. To show the referrer's name, join `customers` to itself:
 
 ```sql
-SELECT p1.first_name || ' ' || p1.last_name AS passenger_1,
-       p2.first_name || ' ' || p2.last_name AS passenger_2,
-       p1.nationality
-FROM passengers p1
-JOIN passengers p2 ON p1.nationality = p2.nationality
-                   AND p1.passenger_id < p2.passenger_id  -- avoid duplicates (A,B) and (B,A)
-ORDER BY p1.nationality, p1.last_name;
+SELECT c.first_name || ' ' || c.last_name                       AS customer,
+       COALESCE(r.first_name || ' ' || r.last_name, 'direct')   AS referred_by
+FROM customers c
+LEFT JOIN customers r ON r.customer_id = c.referred_by
+ORDER BY c.customer_id;
+-- Ishaan Rao | Aarav Mehta
+-- Aarav Mehta | direct      ← LEFT JOIN keeps customers nobody referred
 ```
 
-### Find routes between the same two airports (different airlines)
+### Pairs of customers in the same city
 
 ```sql
-SELECT r1.route_id        AS route1,
-       al1.code           AS airline1,
-       r2.route_id        AS route2,
-       al2.code           AS airline2,
-       a_org.iata_code    AS origin,
-       a_dst.iata_code    AS dest,
-       r1.distance_km
-FROM routes r1
-JOIN routes   r2  ON r1.origin_id = r2.origin_id
-                  AND r1.dest_id  = r2.dest_id
-                  AND r1.airline_id < r2.airline_id  -- avoid duplicates
-JOIN airlines al1 ON r1.airline_id = al1.airline_id
-JOIN airlines al2 ON r2.airline_id = al2.airline_id
-JOIN airports a_org ON r1.origin_id = a_org.airport_id
-JOIN airports a_dst ON r1.dest_id   = a_dst.airport_id
-ORDER BY a_org.iata_code, a_dst.iata_code;
--- Shows competing routes between the same city pairs
+SELECT c1.first_name || ' & ' || c2.first_name AS pair,
+       c1.city
+FROM customers c1
+JOIN customers c2 ON c1.city = c2.city
+                 AND c1.customer_id < c2.customer_id   -- each pair once, no (A, A)
+ORDER BY c1.city, pair;
+-- Customers with a NULL city never pair up: NULL = NULL is not TRUE
 ```
 
-### Employee hierarchy example (classic self-join use case)
+### A category and its parent (hierarchy)
 
 ```sql
--- In PostgreSQL, if you had an employees table with manager_id:
-SELECT e.first_name || ' ' || e.last_name AS employee,
-       m.first_name || ' ' || m.last_name AS manager
-FROM employees e
-LEFT JOIN employees m ON e.manager_id = m.employee_id
-ORDER BY manager NULLS LAST, employee;
--- The CEO has no manager (NULL) — LEFT JOIN preserves them
+SELECT c.name      AS category,
+       parent.name AS parent
+FROM categories c
+LEFT JOIN categories parent ON parent.category_id = c.parent_id
+ORDER BY c.category_id;
+-- Top-level categories (Electronics, Home & Kitchen) have no parent → NULL
 ```
+
+A self-join shows one level of the hierarchy. To walk the whole tree (Electronics → Audio → Headphones), use a recursive CTE — see `sql-subqueries-cte`.
 
 ---
 
 ## 9. Multi-Table Joins — Three or More Tables
 
-Each additional JOIN adds another table to the result set. The engine processes them left-to-right by default (though the query planner may reorder for efficiency).
+Each additional JOIN adds another table to the result set. Logically they combine left to right, though the query planner may reorder them for efficiency.
 
-### 5-table join: complete booking context
+### Sale-night headphone buyers
 
 ```sql
-SELECT
-    b.booking_id,
-    p.first_name || ' ' || p.last_name  AS passenger,
-    p.tier                              AS loyalty_tier,
-    al.name                             AS airline,
-    f.flight_number,
-    a1.city || ' (' || a1.iata_code || ')' AS origin_city,
-    a2.city || ' (' || a2.iata_code || ')' AS dest_city,
-    r.distance_km,
-    b.class,
-    b.seat,
-    b.fare,
-    b.status                            AS booking_status,
-    f.status                            AS flight_status
-FROM bookings    b
-JOIN passengers  p   ON b.passenger_id = p.passenger_id
-JOIN flights     f   ON b.flight_id    = f.flight_id
-JOIN routes      r   ON f.route_id     = r.route_id
-JOIN airlines    al  ON r.airline_id   = al.airline_id
-JOIN airports    a1  ON r.origin_id    = a1.airport_id
-JOIN airports    a2  ON r.dest_id      = a2.airport_id
-WHERE b.status = 'confirmed'
-ORDER BY b.fare DESC
-LIMIT 20;
+SELECT o.order_id,
+       o.order_date,
+       c.first_name || ' ' || c.last_name AS customer,
+       c.city,
+       i.quantity,
+       i.unit_price          -- 5,999: the flash-deal price, not today's 7,999
+FROM order_items i
+JOIN orders    o ON o.order_id    = i.order_id
+JOIN customers c ON c.customer_id = o.customer_id
+JOIN products  p ON p.product_id  = i.product_id
+WHERE p.sku = 'HEADPHONE-NC-01'
+  AND o.order_date >= '2026-11-07' AND o.order_date < '2026-11-08'
+ORDER BY o.order_date;
 ```
 
-### Revenue by route and airline
+### Revenue by category and brand
 
 ```sql
-SELECT
-    al.code                                   AS airline_code,
-    al.name                                   AS airline_name,
-    a1.iata_code || ' → ' || a2.iata_code     AS route,
-    r.distance_km,
-    COUNT(b.booking_id)                        AS total_bookings,
-    ROUND(SUM(b.fare), 0)                      AS total_revenue,
-    ROUND(AVG(b.fare), 0)                      AS avg_fare,
-    ROUND(SUM(b.fare) / NULLIF(r.distance_km, 0), 2) AS revenue_per_km
-FROM bookings   b
-JOIN flights    f   ON b.flight_id   = f.flight_id
-JOIN routes     r   ON f.route_id    = r.route_id
-JOIN airlines   al  ON r.airline_id  = al.airline_id
-JOIN airports   a1  ON r.origin_id   = a1.airport_id
-JOIN airports   a2  ON r.dest_id     = a2.airport_id
-WHERE b.status = 'confirmed'
-GROUP BY al.airline_id, al.code, al.name, r.route_id, a1.iata_code, a2.iata_code, r.distance_km
-ORDER BY total_revenue DESC;
+SELECT cat.name                              AS category,
+       b.name                                AS brand,
+       COUNT(DISTINCT o.order_id)            AS orders,
+       SUM(i.quantity)                       AS units,
+       SUM(i.quantity * i.unit_price)        AS revenue
+FROM order_items i
+JOIN orders     o   ON o.order_id      = i.order_id
+JOIN products   p   ON p.product_id    = i.product_id
+JOIN brands     b   ON b.brand_id      = p.brand_id
+JOIN categories cat ON cat.category_id = p.category_id
+WHERE o.status NOT IN ('CANCELLED', 'REFUNDED')
+GROUP BY cat.category_id, cat.name, b.brand_id, b.name
+ORDER BY revenue DESC;
 ```
 
 ---
@@ -428,32 +404,32 @@ ORDER BY total_revenue DESC;
 
 Both can often solve the same problem. The choice matters for readability and sometimes performance.
 
-### Finding top spender — JOIN approach
+### Finding top spenders — JOIN approach
 
 ```sql
-SELECT p.first_name, p.last_name, total_spend.total
-FROM passengers p
+SELECT c.first_name, c.last_name, spend.total
+FROM customers c
 JOIN (
-    SELECT passenger_id, SUM(fare) AS total
-    FROM bookings
-    WHERE status = 'confirmed'
-    GROUP BY passenger_id
-) AS total_spend ON p.passenger_id = total_spend.passenger_id
-ORDER BY total_spend.total DESC
+    SELECT customer_id, SUM(total_amount) AS total
+    FROM orders
+    WHERE status NOT IN ('CANCELLED', 'REFUNDED')
+    GROUP BY customer_id
+) AS spend ON spend.customer_id = c.customer_id
+ORDER BY spend.total DESC
 LIMIT 5;
 ```
 
-### Same result — WHERE + subquery approach
+### Similar question — WHERE + subquery approach
 
 ```sql
 SELECT first_name, last_name
-FROM passengers
-WHERE passenger_id IN (
-    SELECT passenger_id
-    FROM bookings
-    WHERE status = 'confirmed'
-    GROUP BY passenger_id
-    HAVING SUM(fare) > 50000
+FROM customers
+WHERE customer_id IN (
+    SELECT customer_id
+    FROM orders
+    WHERE status NOT IN ('CANCELLED', 'REFUNDED')
+    GROUP BY customer_id
+    HAVING SUM(total_amount) > 30000
 );
 ```
 
@@ -477,10 +453,10 @@ PostgreSQL chooses from three physical join strategies based on cost estimates:
 ┌─────────────────────────────────────────────────────────────────────┐
 │  NESTED LOOP JOIN                                                   │
 │  For each row in outer table, scan inner table                      │
-│  Cost: O(n × m)                                                     │
+│  Cost: O(n × m), or O(n × log m) with an index on the inner side    │
 │  Best when: outer table is small, inner table has index on join key │
-│  Example: 10 airlines × scan bookings for each → bad               │
-│           10 airlines × index lookup in bookings → good             │
+│  Example: 12 categories × scan all order lines for each → bad       │
+│           12 categories × index lookup in order lines → good        │
 ├─────────────────────────────────────────────────────────────────────┤
 │  HASH JOIN                                                          │
 │  Build hash table from smaller table, probe with larger table       │
@@ -490,7 +466,7 @@ PostgreSQL chooses from three physical join strategies based on cost estimates:
 ├─────────────────────────────────────────────────────────────────────┤
 │  MERGE JOIN                                                         │
 │  Both tables sorted on join key, merged linearly                    │
-│  Cost: O(n log n + m log m) for sorting, then O(n + m)             │
+│  Cost: O(n log n + m log m) for sorting, then O(n + m)              │
 │  Best when: both tables already sorted/indexed on join key          │
 │  Common for: joining two tables where both have B-tree indexes      │
 └─────────────────────────────────────────────────────────────────────┘
@@ -499,22 +475,23 @@ PostgreSQL chooses from three physical join strategies based on cost estimates:
 ### Key rules for join performance
 
 ```sql
--- 1. Always have an index on foreign key columns used in JOINs:
-CREATE INDEX idx_bookings_passenger ON bookings(passenger_id);
-CREATE INDEX idx_bookings_flight    ON bookings(flight_id);
-CREATE INDEX idx_flights_route      ON flights(route_id);
+-- postgres
+-- 1. Index foreign key columns used in JOINs (PostgreSQL does NOT create them automatically):
+CREATE INDEX idx_orders_customer       ON orders (customer_id);
+CREATE INDEX idx_order_items_order     ON order_items (order_id);
+CREATE INDEX idx_order_items_product   ON order_items (product_id);
 
 -- 2. Check what strategy PostgreSQL chooses:
 EXPLAIN ANALYZE
-SELECT * FROM bookings b
-JOIN passengers p ON b.passenger_id = p.passenger_id
-WHERE p.tier = 'platinum';
+SELECT o.order_id, c.first_name
+FROM orders o
+JOIN customers c ON c.customer_id = o.customer_id
+WHERE c.tier = 'platinum';
 
--- 3. Filter early — put WHERE conditions BEFORE joins when possible
--- PostgreSQL planner usually does this, but explicit is clear:
-SELECT p.first_name, b.fare
-FROM (SELECT * FROM passengers WHERE tier = 'platinum') AS p
-JOIN bookings b ON b.passenger_id = p.passenger_id;
+-- 3. Filter early — the planner usually pushes filters down, but writing them clearly helps readers:
+SELECT c.first_name, o.total_amount
+FROM (SELECT * FROM customers WHERE tier = 'platinum') AS c
+JOIN orders o ON o.customer_id = c.customer_id;
 ```
 
 ---
@@ -524,63 +501,65 @@ JOIN bookings b ON b.passenger_id = p.passenger_id;
 ### Mistake 1: Forgetting the join condition (accidental CROSS JOIN)
 
 ```sql
--- BUG: no ON clause — returns all flights × all passengers!
-SELECT f.flight_number, p.first_name
-FROM flights f, passengers p;
--- 28 flights × 30 passengers = 840 rows (all wrong)
+-- BUG: no join condition — every product paired with every customer!
+SELECT p.name, c.first_name
+FROM products p, customers c;
+-- 28 products × 30 customers = 840 rows (all meaningless)
 
--- CORRECT: explicit JOIN with condition
-SELECT f.flight_number, p.first_name
-FROM flights f
-JOIN bookings b ON b.flight_id = f.flight_id
-JOIN passengers p ON b.passenger_id = p.passenger_id;
+-- CORRECT: explicit JOINs with conditions
+SELECT p.name, c.first_name
+FROM order_items i
+JOIN products  p ON p.product_id  = i.product_id
+JOIN orders    o ON o.order_id    = i.order_id
+JOIN customers c ON c.customer_id = o.customer_id;
 ```
 
 ### Mistake 2: WHERE filter on right table turns LEFT JOIN into INNER JOIN
 
 ```sql
 -- BUG: converts LEFT JOIN to INNER JOIN
-SELECT p.first_name, b.fare
-FROM passengers p
-LEFT JOIN bookings b ON b.passenger_id = p.passenger_id
-WHERE b.class = 'business';  -- ← kills unmatched rows
+SELECT c.first_name, o.order_id
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.customer_id
+WHERE o.payment_method = 'COD';  -- ← kills unmatched rows
 
 -- CORRECT: filter in the ON clause
-SELECT p.first_name, b.fare
-FROM passengers p
-LEFT JOIN bookings b ON b.passenger_id = p.passenger_id
-                     AND b.class = 'business';
+SELECT c.first_name, o.order_id
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.customer_id
+                  AND o.payment_method = 'COD';
 ```
 
 ### Mistake 3: Ambiguous column names without table alias
 
 ```sql
--- BUG: PostgreSQL can't tell which 'status' you mean
-SELECT flight_number, status, fare
-FROM flights
-JOIN bookings ON bookings.flight_id = flights.flight_id;
--- ERROR: column "status" is ambiguous (both tables have status)
+-- not runnable: this one fails on purpose
+-- BUG: the database can't tell which 'name' you mean
+SELECT name, price
+FROM products
+JOIN brands ON brands.brand_id = products.brand_id;
+-- ERROR: ambiguous column name: name (both tables have one)
+```
 
--- CORRECT: qualify all ambiguous columns
-SELECT f.flight_number, f.status AS flight_status,
-       b.status AS booking_status, b.fare
-FROM flights f
-JOIN bookings b ON b.flight_id = f.flight_id;
+```sql
+-- CORRECT: qualify every column that exists in more than one table
+SELECT p.name AS product, b.name AS brand, p.price
+FROM products p
+JOIN brands b ON b.brand_id = p.brand_id;
 ```
 
 ### Mistake 4: Joining on the wrong column
 
 ```sql
--- BUG: accidentally joining on the same PK column
-SELECT p.first_name, b.fare
-FROM passengers p
-JOIN bookings b ON p.passenger_id = b.booking_id;  -- ← booking_id, not passenger_id!
--- Returns wrong data with no error
+-- BUG: joining a customer's ID to an order's ID — returns wrong data with no error
+SELECT c.first_name, o.total_amount
+FROM customers c
+JOIN orders o ON o.order_id = c.customer_id;   -- ← order_id, not customer_id!
 
--- CORRECT: always double-check FK → PK direction
-SELECT p.first_name, b.fare
-FROM passengers p
-JOIN bookings b ON b.passenger_id = p.passenger_id;
+-- CORRECT: always double-check the FK → PK direction
+SELECT c.first_name, o.total_amount
+FROM customers c
+JOIN orders o ON o.customer_id = c.customer_id;
 ```
 
 ---
@@ -591,13 +570,13 @@ JOIN bookings b ON b.passenger_id = p.passenger_id;
 
 <div class="callout-scenario">
 
-**Scenario**: A finance dashboard's "revenue per airline" total is 3x higher than the accounting ledger. The query joins bookings to flights to a `flight_crew` table before summing fares. **Decision**: Joining to a one-to-many table (3 crew rows per flight) **multiplies** each booking row — "fan-out" — so `SUM(fare)` counts every fare three times. Aggregate at the right grain before joining (sum bookings per flight in a subquery/CTE, then join), or avoid joining tables the metric doesn't need. Always sanity-check totals against a trusted source.
+**Scenario**: A finance dashboard's revenue total is 75% higher than the accounting ledger. The query joins `orders` to `order_items` (to filter by category) and then sums `orders.total_amount`. **Decision**: Each order appears once per order line, so its total is summed once per line — "fan-out". In ShopNorth's data the correct total is ₹4,68,932.90 and the fanned-out one is ₹8,19,380.90. Sum at the right grain: either sum `quantity * unit_price` from the order lines, or aggregate each table separately before joining. Always sanity-check totals against a trusted source.
 
 </div>
 
 <div class="callout-scenario">
 
-**Scenario**: A report of "all passengers and their business-class bookings" silently drops passengers with no business bookings, and the sales team thinks the customer base shrank. **Decision**: The filter `b.class = 'business'` was in the `WHERE` clause after a `LEFT JOIN`, turning it into an inner join. Move right-table filters into the `ON` clause to keep unmatched left rows, and add a row-count check (the report should have exactly one row per passenger).
+**Scenario**: A report of "all customers and their cash-on-delivery orders" silently drops customers who never used COD, and the sales team thinks the customer base shrank. **Decision**: The filter `o.payment_method = 'COD'` was in the `WHERE` clause after a `LEFT JOIN`, turning it into an inner join. Move right-table filters into the `ON` clause to keep unmatched left rows, and add a row-count check (the report should have exactly one row per customer).
 
 </div>
 
@@ -607,146 +586,148 @@ Run these in the **SQL Playground** above.
 
 ### 🟢 Low — Build the reflexes
 
-**L1.** List each flight with its airline name and origin and destination airport codes.
+**L1.** List each product with its brand name and its category name.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT f.flight_number, al.name AS airline, o.iata_code AS origin, d.iata_code AS destination
-FROM flights f
-JOIN routes   r  ON r.route_id   = f.route_id
-JOIN airlines al ON al.airline_id = r.airline_id
-JOIN airports o  ON o.airport_id  = r.origin_id
-JOIN airports d  ON d.airport_id  = r.dest_id
-ORDER BY f.flight_number;
+SELECT p.name AS product, b.name AS brand, cat.name AS category
+FROM products p
+JOIN brands     b   ON b.brand_id      = p.brand_id
+JOIN categories cat ON cat.category_id = p.category_id
+ORDER BY category, product;
 ```
 
-The `airports` table is joined **twice** with different aliases — once for each role.
+All three tables have a `name` column, so every one is qualified with its alias.
 
 </details>
 
-**L2.** Find passengers who have never made a booking.
+**L2.** Find customers who have never placed an order.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT p.passenger_id, p.first_name, p.last_name
-FROM passengers p
-LEFT JOIN bookings b ON b.passenger_id = p.passenger_id
-WHERE b.booking_id IS NULL;
+SELECT c.customer_id, c.first_name, c.last_name, c.joined_on
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.customer_id
+WHERE o.order_id IS NULL;
 ```
 
-Equivalent and often clearer: `WHERE NOT EXISTS (SELECT 1 FROM bookings b WHERE b.passenger_id = p.passenger_id)`.
-
-In the sample data every passenger has booked, so this returns no rows. Add one to see it work: `INSERT INTO passengers (passenger_id, first_name, last_name, email) VALUES (99, 'Test', 'NoTrips', 'test99@example.com');` — then run the query again.
+Five customers — all recent sign-ups. Equivalent and often clearer: `WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id)`.
 
 </details>
 
-**L3.** Show every airline with the number of routes it operates, including airlines with zero routes.
+**L3.** Show every category with the number of products directly in it, including categories with zero.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT al.name, COUNT(r.route_id) AS routes
-FROM airlines al
-LEFT JOIN routes r ON r.airline_id = al.airline_id
-GROUP BY al.airline_id, al.name
-ORDER BY routes DESC;
+SELECT cat.name, COUNT(p.product_id) AS products
+FROM categories cat
+LEFT JOIN products p ON p.category_id = cat.category_id
+GROUP BY cat.category_id, cat.name
+ORDER BY products DESC, cat.name;
 ```
 
-`COUNT(r.route_id)` (not `COUNT(*)`) counts 0 for airlines without routes, because the column is NULL on unmatched rows.
+`COUNT(p.product_id)` (not `COUNT(*)`) counts 0 for Electronics, Audio, and Home & Kitchen — parent categories whose products sit in their sub-categories — because the column is NULL on unmatched rows. `COUNT(*)` would wrongly report 1.
 
 </details>
 
 ### 🟡 Medium — Apply it
 
-**M1.** List all passengers with the count of their **business-class** bookings, including passengers with zero.
+**M1.** List all customers with the number of their **cash-on-delivery** orders, including customers with zero.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT p.first_name || ' ' || p.last_name AS passenger,
-       COUNT(b.booking_id) AS business_bookings
-FROM passengers p
-LEFT JOIN bookings b
-       ON b.passenger_id = p.passenger_id
-      AND b.class = 'business'                 -- filter in ON keeps passengers with no match
-GROUP BY p.passenger_id, p.first_name, p.last_name
-ORDER BY business_bookings DESC;
+SELECT c.first_name || ' ' || c.last_name AS customer,
+       COUNT(o.order_id) AS cod_orders
+FROM customers c
+LEFT JOIN orders o
+       ON o.customer_id = c.customer_id
+      AND o.payment_method = 'COD'          -- filter in ON keeps customers with no match
+GROUP BY c.customer_id, c.first_name, c.last_name
+ORDER BY cod_orders DESC, customer;
 ```
+
+30 rows, one per customer. With the filter in `WHERE` instead, you'd get only the 15 COD orders.
 
 </details>
 
-**M2.** Find pairs of routes that connect the same two airports (in the same direction) but are operated by different airlines.
+**M2.** Show every customer and the name of the customer who referred them, or `'direct'` if nobody did.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT a1.code AS airline_1, a2.code AS airline_2,
-       o.iata_code AS origin, d.iata_code AS destination
-FROM routes r1
-JOIN routes r2   ON r2.origin_id = r1.origin_id
-                AND r2.dest_id   = r1.dest_id
-                AND r2.airline_id > r1.airline_id     -- each pair once, no self-pairs
-JOIN airlines a1 ON a1.airline_id = r1.airline_id
-JOIN airlines a2 ON a2.airline_id = r2.airline_id
-JOIN airports o  ON o.airport_id  = r1.origin_id
-JOIN airports d  ON d.airport_id  = r1.dest_id;
+SELECT c.first_name || ' ' || c.last_name                     AS customer,
+       COALESCE(r.first_name || ' ' || r.last_name, 'direct') AS referred_by
+FROM customers c
+LEFT JOIN customers r ON r.customer_id = c.referred_by
+ORDER BY c.customer_id;
 ```
 
-A self-join with `>` instead of `<>` avoids returning both (A, B) and (B, A).
+A self-join: the same table in two roles. `LEFT JOIN` keeps the customers with `referred_by IS NULL`; an inner join would drop them.
 
 </details>
 
-**M3.** Revenue per airline from confirmed bookings, with the number of distinct passengers.
+**M3.** Revenue per brand from delivered orders, with the number of distinct customers who bought the brand.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT al.name,
-       COUNT(DISTINCT b.passenger_id) AS passengers,
-       SUM(b.fare)                    AS revenue
-FROM bookings b
-JOIN flights  f  ON f.flight_id   = b.flight_id
-JOIN routes   r  ON r.route_id    = f.route_id
-JOIN airlines al ON al.airline_id = r.airline_id
-WHERE b.status = 'confirmed'
-GROUP BY al.airline_id, al.name
+SELECT b.name,
+       COUNT(DISTINCT o.customer_id)      AS customers,
+       SUM(i.quantity * i.unit_price)     AS revenue
+FROM order_items i
+JOIN orders   o ON o.order_id   = i.order_id
+JOIN products p ON p.product_id = i.product_id
+JOIN brands   b ON b.brand_id   = p.brand_id
+WHERE o.status = 'DELIVERED'
+GROUP BY b.brand_id, b.name
 ORDER BY revenue DESC;
 ```
+
+Aurora Audio leads. `COUNT(DISTINCT ...)` matters: a customer who bought three Aurora products counts once.
 
 </details>
 
 ### 🔴 High — Think like a senior
 
-**H1.** Produce, per flight, the booked revenue and the number of distinct aircraft crew — without fan-out inflating the revenue. (Assume a `flight_crew(flight_id, crew_id)` table exists in production.)
+**H1.** Produce, per product, the units sold and the average review rating — without fan-out inflating either number.
 
 <details>
 <summary>Show answer</summary>
 
-Aggregate each child table **separately at the flight grain**, then join the aggregates:
+Aggregate each child table **separately at the product grain**, then join the aggregates:
 
 ```sql
-WITH rev AS (
-  SELECT flight_id, SUM(fare) AS revenue
-  FROM bookings WHERE status = 'confirmed'
-  GROUP BY flight_id
+WITH sales AS (
+  SELECT product_id, SUM(quantity) AS units
+  FROM order_items
+  GROUP BY product_id
+),
+ratings AS (
+  SELECT product_id, ROUND(AVG(rating), 2) AS avg_rating, COUNT(*) AS reviews
+  FROM reviews
+  GROUP BY product_id
 )
-SELECT f.flight_number, COALESCE(rev.revenue, 0) AS revenue
-FROM flights f
-LEFT JOIN rev ON rev.flight_id = f.flight_id
-ORDER BY revenue DESC;
--- In production, add:  LEFT JOIN (SELECT flight_id, COUNT(DISTINCT crew_id) AS crew
---                                FROM flight_crew GROUP BY flight_id) c ON c.flight_id = f.flight_id
+SELECT p.name,
+       COALESCE(s.units, 0)   AS units_sold,
+       r.avg_rating,
+       COALESCE(r.reviews, 0) AS reviews
+FROM products p
+LEFT JOIN sales   s ON s.product_id = p.product_id
+LEFT JOIN ratings r ON r.product_id = p.product_id
+ORDER BY units_sold DESC;
 ```
 
-Joining bookings and crew directly to flights would create bookings × crew rows per flight, multiplying `SUM(fare)`. This "aggregate before join" pattern is the standard fix for fan-out.
+Joining `order_items` and `reviews` directly to `products` creates order lines × reviews rows per product: the Electric Kettle has 20 units sold and 5 reviews, and the naive join reports 100 units. "Aggregate before join" is the standard fix for fan-out.
 
 </details>
 
@@ -755,7 +736,7 @@ Joining bookings and crew directly to flights would create bookings × crew rows
 <details>
 <summary>Show answer</summary>
 
-(1) `EXPLAIN (ANALYZE, BUFFERS)`: find the most expensive node, large seq scans, and bad row estimates (estimated 10 rows, actual 2M → wrong join algorithm). (2) Ensure indexes exist on **foreign keys used in joins** (PostgreSQL doesn't create them automatically) and on selective filter columns. (3) Filter early: push date/status filters to the largest table; aggregate before joining when possible (fan-out). (4) Update statistics (`ANALYZE`) if estimates are off; consider extended statistics for correlated columns. (5) Select only needed columns (enables index-only scans). (6) If it's a recurring dashboard over large history, precompute with a materialized view or a summary table refreshed incrementally. Re-measure after each change.
+(1) `EXPLAIN (ANALYZE, BUFFERS)`: find the most expensive node, large sequential scans, and bad row estimates (estimated 10 rows, actual 2M → wrong join algorithm). (2) Ensure indexes exist on **foreign keys used in joins** (PostgreSQL doesn't create them automatically) and on selective filter columns. (3) Filter early: push date and status filters to the largest table; aggregate before joining when possible (fan-out). (4) Update statistics (`ANALYZE`) if estimates are off; consider extended statistics for correlated columns. (5) Select only needed columns (enables index-only scans). (6) If it's a recurring dashboard over large history, precompute with a materialized view or a summary table refreshed incrementally. Re-measure after each change.
 
 </details>
 
@@ -765,10 +746,10 @@ Joining bookings and crew directly to flights would create bookings × crew rows
 
 **Build**
 
-1. In the playground: one row per passenger with total confirmed spend, number of trips, favorite airline (most bookings), last travel date, most frequent destination city, and cancellation count — passengers with no bookings must still appear with zeros/NULLs.
-2. Use CTEs to aggregate each metric at the passenger grain, then join them to `passengers` with `LEFT JOIN`s (no fan-out).
-3. Verify: the row count equals the passenger count, and total spend across all rows equals `SELECT SUM(fare) FROM bookings WHERE status = 'confirmed'`.
-4. Port to PostgreSQL, add the indexes it needs, and compare `EXPLAIN` plans before/after.
+1. In the playground: one row per customer with total spend (excluding cancelled orders), number of orders, favourite category (most units bought), last order date, the brand they spent most on, cancellation count, and reviews written — customers with no orders must still appear with zeros or NULLs.
+2. Use CTEs to aggregate each metric at the customer grain, then join them to `customers` with `LEFT JOIN`s (no fan-out).
+3. Verify: the row count equals the customer count (30), and total spend across all rows equals `SELECT SUM(total_amount) FROM orders WHERE status <> 'CANCELLED'`.
+4. Port to PostgreSQL, add the indexes it needs, and compare `EXPLAIN` plans before and after.
 
 **Acceptance criteria**: the two verification checks pass, and a README documents the grain of each CTE.
 
@@ -786,9 +767,9 @@ INNER JOIN returns only rows where the join condition is TRUE in both tables. If
 
 <div class="callout-interview">
 
-**Q: "How would you find passengers who have no bookings?"**
+**Q: "How would you find customers who have no orders?"**
 
-There are three ways. First, LEFT JOIN with IS NULL filter: join passengers to bookings with a LEFT JOIN, then filter WHERE bookings.booking_id IS NULL — this returns passengers with no matching booking. Second, NOT EXISTS with a correlated subquery: WHERE NOT EXISTS (SELECT 1 FROM bookings WHERE passenger_id = passengers.passenger_id) — clearly expresses intent. Third, NOT IN: WHERE passenger_id NOT IN (SELECT passenger_id FROM bookings) — works but risky if the subquery can return NULLs, which makes NOT IN return zero rows. I'd use NOT EXISTS for production code because it's safe with NULLs, expresses intent clearly, and the planner often uses the same execution plan as LEFT JOIN.
+There are three ways. First, LEFT JOIN with an IS NULL filter: join customers to orders with a LEFT JOIN, then filter WHERE orders.order_id IS NULL — this returns customers with no matching order. Second, NOT EXISTS with a correlated subquery: WHERE NOT EXISTS (SELECT 1 FROM orders WHERE customer_id = customers.customer_id) — clearly expresses intent. Third, NOT IN: WHERE customer_id NOT IN (SELECT customer_id FROM orders) — works but is risky if the subquery can return NULLs, which makes NOT IN return zero rows. I'd use NOT EXISTS in production code because it's safe with NULLs, expresses intent clearly, and the planner usually executes it as the same anti-join as the LEFT JOIN version.
 
 </div>
 
@@ -796,7 +777,7 @@ There are three ways. First, LEFT JOIN with IS NULL filter: join passengers to b
 
 **Q: "Explain a situation where you need to join a table to itself."**
 
-The canonical cases are hierarchical data and symmetric relationships. For hierarchical data — employees and their managers, categories and subcategories — the table has a self-referential foreign key: employees.manager_id references employees.employee_id. To display each employee alongside their manager's name, you join employees as 'e' to employees as 'm' on e.manager_id = m.employee_id. For symmetric relationships — finding pairs of items that share an attribute, like passengers from the same country — you join the table to itself with different aliases and add a condition like p1.id < p2.id to avoid returning both (A,B) and (B,A). In the airline database, I'd use a self-join on routes to find pairs of routes connecting the same cities but operated by different airlines.
+The canonical cases are hierarchical data and relationships between rows of the same kind. For hierarchical data — employees and their managers, categories and their parent categories — the table has a self-referencing foreign key, like categories.parent_id referencing categories.category_id. To show each category alongside its parent's name, you join categories as 'c' to categories as 'parent' on c.parent_id = parent.category_id, with a LEFT JOIN so top-level categories survive. Referrals work the same way: customers.referred_by points to another customer. For symmetric relationships, like pairs of customers in the same city, you join the table to itself with different aliases and add a condition like c1.id < c2.id to avoid returning both (A, B) and (B, A).
 
 </div>
 
@@ -804,7 +785,7 @@ The canonical cases are hierarchical data and symmetric relationships. For hiera
 
 **Q: "Why does adding a WHERE clause on the right table's column sometimes turn a LEFT JOIN into an INNER JOIN?"**
 
-A LEFT JOIN produces NULLs for all right-table columns when there's no match. The WHERE clause runs after the join. So if you write LEFT JOIN bookings b ON ... WHERE b.class = 'business', passengers with no bookings get NULL for b.class. NULL = 'business' is NULL (unknown), not TRUE. Since WHERE only passes rows where the condition is TRUE, these passengers are excluded — exactly the behaviour of an INNER JOIN. The fix is to move the filter into the ON clause: JOIN bookings b ON b.passenger_id = p.passenger_id AND b.class = 'business'. Now the filter is part of the join condition, not a post-join filter, so unmatched passengers survive with NULL for b.class.
+A LEFT JOIN produces NULLs for all right-table columns when there's no match. The WHERE clause runs after the join. So if you write LEFT JOIN orders o ON ... WHERE o.payment_method = 'COD', customers with no COD orders get NULL for o.payment_method. NULL = 'COD' is NULL (unknown), not TRUE. Since WHERE only passes rows where the condition is TRUE, these customers are excluded — exactly the behaviour of an INNER JOIN. The fix is to move the filter into the ON clause: LEFT JOIN orders o ON o.customer_id = c.customer_id AND o.payment_method = 'COD'. Now the filter is part of the join condition, not a post-join filter, so unmatched customers survive with NULLs.
 
 </div>
 
@@ -812,7 +793,7 @@ A LEFT JOIN produces NULLs for all right-table columns when there's no match. Th
 
 **Q: "What are the three physical join algorithms PostgreSQL uses?"**
 
-Nested Loop, Hash Join, and Merge Join. Nested Loop: for each row in the outer table, scan the inner table — efficient when the outer table is small and the inner has an index on the join key. O(n × log m) with an index. Hash Join: build a hash table from the smaller table in memory, then probe it with the larger table — O(n + m) but requires RAM for the hash. Best for large tables without indexes. Merge Join: both tables are sorted on the join key (or already have indexes), then merged linearly — O(n + m) after sorting. The planner chooses based on table statistics, available indexes, memory settings, and estimated row counts from ANALYZE. You can see the choice with EXPLAIN.
+Nested Loop, Hash Join, and Merge Join. Nested Loop: for each row in the outer table, look up matches in the inner table — efficient when the outer table is small and the inner has an index on the join key, O(n × log m) with an index. Hash Join: build a hash table from the smaller input in memory, then probe it with the larger one — O(n + m) but needs memory for the hash. Best for large tables without useful indexes. Merge Join: both inputs sorted on the join key (or read in order from indexes), then merged linearly — O(n + m) after sorting. The planner chooses based on table statistics, available indexes, memory settings, and estimated row counts from ANALYZE. You can see the choice with EXPLAIN.
 
 </div>
 
@@ -820,12 +801,13 @@ Nested Loop, Hash Join, and Merge Join. Nested Loop: for each row in the outer t
 
 ## Your Practice Checklist
 
-- [ ] Write a 3-table JOIN: flights + routes + airlines — show airline code, flight number, status
-- [ ] Use LEFT JOIN to find all airlines with their flight count (including airlines with 0 flights)
-- [ ] Find passengers with no confirmed bookings — using LEFT JOIN + IS NULL pattern
-- [ ] Write a self-join on passengers to find pairs of passengers with the same nationality
-- [ ] Join all 6 tables (bookings, passengers, flights, routes, airlines, airports) in one query
-- [ ] Reproduce the LEFT JOIN bug (WHERE clause on right table) and then fix it with ON clause
+- [ ] Write a 3-table JOIN: order_items + orders + products — show order ID, product name, quantity
+- [ ] Use LEFT JOIN to list every category with its product count (including categories with 0)
+- [ ] Find customers with no orders — using the LEFT JOIN + IS NULL pattern
+- [ ] Write a self-join on customers to show who referred whom
+- [ ] Join order_items, orders, customers, products, brands, and categories in one query
+- [ ] Reproduce the LEFT JOIN bug (WHERE clause on the right table) and fix it with the ON clause
+- [ ] Reproduce the fan-out bug (summing order totals after joining order lines) and fix it
 - [ ] Use EXPLAIN ANALYZE in PostgreSQL to see which join strategy is chosen
 
 ## Related Topics
@@ -841,7 +823,7 @@ Nested Loop, Hash Join, and Merge Join. Nested Loop: for each row in the outer t
 
 <div class="callout-journey">
 
-🛒 **ShopNorth Journey** — ShopNorth's top-products report joins order items with orders to count only paid sales.
+🛒 **ShopNorth Journey** — ShopNorth's top-products report joins order items with orders to count only paid sales, and aggregates before joining so totals never fan out.
 
 **Continue the story:** [Chapter 4 · Data Model & SQL](/tutorials/journey-04-data-sql) · **New here?** [Start the journey](/tutorials/journey-start)
 

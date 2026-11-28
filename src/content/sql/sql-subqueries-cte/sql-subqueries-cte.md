@@ -8,7 +8,7 @@
 </div>
 <!-- sdlc-stage:end -->
 
-> **Use the SQL Playground above** — every query runs live. Subqueries and CTEs are the tools that turn SQL from "retrieve data" into "solve problems."
+> **Use the SQL Playground above** — every query runs live against ShopNorth's database (products, categories, customers, orders, order items, reviews). Subqueries and CTEs are the tools that turn SQL from "retrieve data" into "solve problems."
 
 ---
 
@@ -30,23 +30,24 @@
 
 ## 1. What a Subquery Is
 
-A subquery is a `SELECT` statement nested inside another SQL statement. It runs first and its result is used by the outer query.
+A subquery is a `SELECT` statement nested inside another SQL statement. Think of it as running first: the outer query then uses its result.
 
 ```sql
--- Find passengers who spent more than the average fare
-SELECT first_name, last_name, total_miles
-FROM passengers
-WHERE passenger_id IN (
-    SELECT passenger_id        -- ← inner query (subquery)
-    FROM bookings
-    WHERE status = 'confirmed'
-    GROUP BY passenger_id
-    HAVING SUM(fare) > (
-        SELECT AVG(fare)       -- ← doubly nested subquery
-        FROM bookings
-        WHERE status = 'confirmed'
-    )
-);
+-- Customers who placed at least one order bigger than the average order
+SELECT first_name, last_name, tier
+FROM customers
+WHERE customer_id IN (
+    SELECT customer_id              -- ← inner query (subquery)
+    FROM orders
+    WHERE status <> 'CANCELLED'
+      AND total_amount > (
+          SELECT AVG(total_amount)  -- ← doubly nested subquery (₹4,186.90)
+          FROM orders
+          WHERE status <> 'CANCELLED'
+      )
+)
+ORDER BY tier, last_name;
+-- 21 of the 25 customers who have ordered
 ```
 
 Subqueries can appear in:
@@ -63,130 +64,140 @@ Subqueries can appear in:
 A **scalar subquery** returns exactly one row and one column — a single value. It can appear anywhere a value can appear.
 
 ```sql
--- Show each flight's booked seats vs the average across all flights
-SELECT flight_number, status, seats_booked,
-       (SELECT ROUND(AVG(seats_booked), 0) FROM flights WHERE status != 'cancelled') AS fleet_avg,
-       seats_booked - (SELECT ROUND(AVG(seats_booked), 0) FROM flights WHERE status != 'cancelled') AS vs_avg
-FROM flights
-WHERE status != 'cancelled'
+-- Each product's price vs the catalog average (₹4,474)
+SELECT sku, name, price,
+       (SELECT ROUND(AVG(price)) FROM products)         AS catalog_avg,
+       price - (SELECT ROUND(AVG(price)) FROM products) AS vs_avg
+FROM products
 ORDER BY vs_avg DESC;
 ```
 
 ```sql
--- Show each passenger's total spend and how it compares to the grand average
+-- Each customer's total spend vs the average customer's spend
 SELECT
-    p.first_name || ' ' || p.last_name  AS passenger,
-    p.tier,
-    ROUND(SUM(b.fare), 0)               AS total_spent,
-    (SELECT ROUND(AVG(total), 0)
-     FROM (SELECT SUM(fare) AS total
-           FROM bookings WHERE status = 'confirmed'
-           GROUP BY passenger_id) t)    AS avg_passenger_spend
-FROM passengers p
-JOIN bookings b ON b.passenger_id = p.passenger_id
-WHERE b.status = 'confirmed'
-GROUP BY p.passenger_id, p.first_name, p.last_name, p.tier
+    c.first_name || ' ' || c.last_name AS customer,
+    c.tier,
+    SUM(o.total_amount)                AS total_spent,
+    (SELECT ROUND(AVG(customer_total))
+     FROM (SELECT SUM(total_amount) AS customer_total
+           FROM orders
+           WHERE status <> 'CANCELLED'
+           GROUP BY customer_id) AS t) AS avg_customer_spend
+FROM customers c
+JOIN orders o ON o.customer_id = c.customer_id
+WHERE o.status <> 'CANCELLED'
+GROUP BY c.customer_id, c.first_name, c.last_name, c.tier
 ORDER BY total_spent DESC
 LIMIT 10;
+-- The average buyer has spent ₹18,757; Dhruv Malhotra (platinum) leads with ₹45,128.90
 ```
 
 <div class="callout-warn">
 
-**Scalar subquery runtime error**: if the subquery returns more than one row, PostgreSQL raises "ERROR: more than one row returned by a subquery used as an expression." Ensure your scalar subqueries always return exactly one row — use LIMIT 1, aggregation, or a very specific WHERE clause.
+**A scalar subquery that returns more than one row**: PostgreSQL raises "ERROR: more than one row returned by a subquery used as an expression." SQLite does not: it silently uses the first row, so the bug goes unnoticed. Make sure a scalar subquery can only ever return one row: use an aggregate, filter on a primary key, or use `ORDER BY ... LIMIT 1`.
 
 </div>
+
+```sql
+-- Headphones (category 3) has three products. SQLite quietly picks one of them;
+-- PostgreSQL would stop with the error above.
+SELECT (SELECT name FROM products WHERE category_id = 3) AS which_headphones;
+```
 
 ---
 
 ## 3. Row and Table Subqueries (Derived Tables)
 
-A subquery in the FROM clause creates a **derived table** (also called an inline view). The result is treated as a temporary table for the outer query.
+A subquery in the FROM clause creates a **derived table** (also called an inline view). The outer query treats its result as a temporary table.
 
 ```sql
--- Top 5 passengers by spend, with their tier shown
-SELECT top_spenders.passenger_id,
-       p.first_name || ' ' || p.last_name AS passenger,
-       p.tier,
-       top_spenders.total_spent
+-- Top 5 customers by spend, with their tier
+SELECT c.first_name || ' ' || c.last_name AS customer,
+       c.tier,
+       top_spenders.total_spent,
+       top_spenders.orders
 FROM (
-    SELECT passenger_id, ROUND(SUM(fare), 0) AS total_spent
-    FROM bookings
-    WHERE status = 'confirmed'
-    GROUP BY passenger_id
+    SELECT customer_id, SUM(total_amount) AS total_spent, COUNT(*) AS orders
+    FROM orders
+    WHERE status <> 'CANCELLED'
+    GROUP BY customer_id
     ORDER BY total_spent DESC
     LIMIT 5
-) AS top_spenders                    -- ← derived table, must be aliased
-JOIN passengers p ON p.passenger_id = top_spenders.passenger_id
-ORDER BY total_spent DESC;
+) AS top_spenders                    -- ← derived table: give it an alias (MySQL and PostgreSQL before v16 require one)
+JOIN customers c ON c.customer_id = top_spenders.customer_id
+ORDER BY top_spenders.total_spent DESC;
 ```
 
 ```sql
--- Average load factor per airline (derived table in FROM)
-SELECT al.name AS airline, flight_stats.avg_load_pct
-FROM airlines al
+-- Average order value and items per order, by payment method
+SELECT o.payment_method,
+       COUNT(*)                   AS orders,
+       ROUND(AVG(o.total_amount)) AS avg_order_value,
+       ROUND(AVG(lines.items), 2) AS avg_items_per_order
+FROM orders o
 JOIN (
-    SELECT r.airline_id,
-           ROUND(AVG(CAST(f.seats_booked AS REAL) / f.seats_total * 100), 1) AS avg_load_pct
-    FROM flights f
-    JOIN routes r ON f.route_id = r.route_id
-    WHERE f.status != 'cancelled'
-    GROUP BY r.airline_id
-) AS flight_stats ON flight_stats.airline_id = al.airline_id
-ORDER BY avg_load_pct DESC;
+    SELECT order_id, SUM(quantity) AS items   -- one row per order...
+    FROM order_items
+    GROUP BY order_id
+) AS lines ON lines.order_id = o.order_id     -- ...so the join can't multiply orders
+WHERE o.status <> 'CANCELLED'
+GROUP BY o.payment_method
+ORDER BY avg_order_value DESC;
 ```
+
+The derived table collapses `order_items` to one row per order *before* the join. Joining the raw line items instead would repeat each order once per line and inflate `COUNT(*)` and `AVG(total_amount)`: the fan-out trap from the [Joins tutorial](/tutorials/sql-joins).
 
 ---
 
 ## 4. Correlated Subqueries
 
-A **correlated subquery** references a column from the outer query. It re-executes for every row the outer query processes — this makes them slow on large tables.
+A **correlated subquery** references a column from the outer query, so logically it runs again for every outer row. That makes it easy to write and, on large tables, easy to make slow.
 
 ```sql
--- For each passenger, show their most expensive booking
+-- Each customer's biggest order
 SELECT
-    p.first_name || ' ' || p.last_name  AS passenger,
-    p.tier,
-    (SELECT MAX(fare)
-     FROM bookings b
-     WHERE b.passenger_id = p.passenger_id   -- ← references outer query's p
-       AND b.status = 'confirmed')            AS max_fare
-FROM passengers p
-ORDER BY max_fare DESC NULLS LAST;
+    c.first_name || ' ' || c.last_name AS customer,
+    c.tier,
+    (SELECT MAX(o.total_amount)
+     FROM orders o
+     WHERE o.customer_id = c.customer_id   -- ← references the outer query's c
+       AND o.status <> 'CANCELLED')        AS biggest_order
+FROM customers c
+ORDER BY biggest_order DESC NULLS LAST;
+-- The 5 customers who never ordered get NULL and sort last
 ```
 
 ```sql
--- Show flights with above-average seats_booked for their aircraft type
-SELECT f.flight_number, f.aircraft, f.seats_booked, f.seats_total, f.status
-FROM flights f
-WHERE f.seats_booked > (
-    SELECT AVG(f2.seats_booked)          -- correlated: same aircraft type
-    FROM flights f2
-    WHERE f2.aircraft = f.aircraft       -- ← reference to outer f
-      AND f2.status != 'cancelled'
+-- Products priced above their own category's average
+SELECT p.name, cat.name AS category, p.price
+FROM products p
+JOIN categories cat ON cat.category_id = p.category_id
+WHERE p.price > (
+    SELECT AVG(p2.price)                   -- correlated: same category
+    FROM products p2
+    WHERE p2.category_id = p.category_id   -- ← reference to the outer p
 )
-AND f.status != 'cancelled'
-ORDER BY f.aircraft, f.seats_booked DESC;
+ORDER BY category, p.price DESC;
+-- 10 products, e.g. the 27-inch Monitor (₹17,999) in Computer Accessories, where the average is ₹5,016
 ```
 
 ```sql
--- Each passenger's booking count compared to others in same tier
+-- Each customer's order count next to the total for their tier
 SELECT
-    p.first_name || ' ' || p.last_name AS passenger,
-    p.tier,
-    COUNT(b.booking_id) AS bookings,
-    (SELECT COUNT(DISTINCT b2.booking_id)
-     FROM bookings b2
-     JOIN passengers p2 ON b2.passenger_id = p2.passenger_id
-     WHERE p2.tier = p.tier) AS tier_total_bookings
-FROM passengers p
-LEFT JOIN bookings b ON b.passenger_id = p.passenger_id
-GROUP BY p.passenger_id, p.first_name, p.last_name, p.tier
-ORDER BY p.tier, bookings DESC;
+    c.first_name || ' ' || c.last_name AS customer,
+    c.tier,
+    (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.customer_id) AS orders,
+    (SELECT COUNT(*)
+     FROM orders o2
+     JOIN customers c2 ON c2.customer_id = o2.customer_id
+     WHERE c2.tier = c.tier)                                         AS tier_total_orders
+FROM customers c
+ORDER BY c.tier, orders DESC;
 ```
 
 <div class="callout-tip">
 
-**Correlated subquery performance**: for N outer rows, the subquery runs N times. If N = 100,000 and the subquery scans 1,000 rows each time, that's 100M row reads. Always profile correlated subqueries with EXPLAIN ANALYZE. Often replaceable with a JOIN + GROUP BY or a window function.
+**Correlated subquery performance**: conceptually, the subquery runs once per outer row. With 100,000 outer rows and 1,000 rows scanned per run, that's 100M row reads. Optimisers rewrite some cases into joins (PostgreSQL turns `EXISTS` and `IN` into semi-joins), but a scalar subquery in the `SELECT` list usually stays a per-row subplan. Check with `EXPLAIN ANALYZE`; a `JOIN` + `GROUP BY` or a window function is often the faster rewrite.
 
 </div>
 
@@ -194,92 +205,100 @@ ORDER BY p.tier, bookings DESC;
 
 ## 5. EXISTS and NOT EXISTS
 
-`EXISTS` checks whether a subquery returns any rows — it short-circuits as soon as the first matching row is found.
+`EXISTS` checks whether a subquery returns any rows. It stops at the first matching row.
 
-### Find passengers who have at least one confirmed booking
+### Customers who have used a coupon at least once
 
 ```sql
-SELECT p.first_name, p.last_name, p.tier
-FROM passengers p
+SELECT c.first_name, c.last_name, c.tier
+FROM customers c
 WHERE EXISTS (
-    SELECT 1                     -- ← '1' is conventional — any value works
-    FROM bookings b
-    WHERE b.passenger_id = p.passenger_id
-      AND b.status = 'confirmed'
+    SELECT 1                     -- ← '1' is conventional; the selected value is ignored
+    FROM orders o
+    WHERE o.customer_id = c.customer_id
+      AND o.coupon_code IS NOT NULL
 )
-ORDER BY p.tier, p.last_name;
+ORDER BY c.tier, c.last_name;
+-- 15 customers
 ```
 
-### Find passengers who have NO confirmed bookings
+### Customers who have never ordered
 
 ```sql
-SELECT p.first_name, p.last_name, p.tier
-FROM passengers p
+SELECT c.first_name, c.last_name, c.joined_on
+FROM customers c
 WHERE NOT EXISTS (
     SELECT 1
-    FROM bookings b
-    WHERE b.passenger_id = p.passenger_id
-      AND b.status = 'confirmed'
+    FROM orders o
+    WHERE o.customer_id = c.customer_id
 )
-ORDER BY p.tier, p.last_name;
+ORDER BY c.joined_on;
+-- 5 recent sign-ups: the audience for a "complete your first order" email
 ```
 
-### Verify flight has at least one business-class booking
+### Restock alert: sold on sale night, almost nothing left
 
 ```sql
-SELECT f.flight_number, f.status, f.seats_booked, f.seats_total
-FROM flights f
-WHERE f.status = 'scheduled'
+SELECT p.sku, p.name, s.on_hand - s.reserved AS available
+FROM products p
+JOIN stock s ON s.product_id = p.product_id
+WHERE s.on_hand - s.reserved < 10
   AND EXISTS (
     SELECT 1
-    FROM bookings b
-    WHERE b.flight_id = f.flight_id
-      AND b.class = 'business'
-      AND b.status = 'confirmed'
-)
-ORDER BY f.departure_time;
+    FROM order_items oi
+    JOIN orders o ON o.order_id = oi.order_id
+    WHERE oi.product_id = p.product_id
+      AND date(o.order_date) = '2026-11-07'
+);
+-- TAWA-NS-28: the non-stick tawa sold out on sale night
 ```
 
 ### NOT EXISTS vs NOT IN — why NOT EXISTS is safer
 
-```sql
--- NOT IN is dangerous with NULLs:
--- If any booking has NULL passenger_id, NOT IN returns ZERO rows
--- because NULL comparisons return UNKNOWN, killing all rows
-SELECT first_name FROM passengers
-WHERE passenger_id NOT IN (
-    SELECT passenger_id FROM bookings  -- if any row has NULL passenger_id: NO RESULTS
-);
+This trap is live in the playground. `customers.referred_by` is NULL for the 17 customers who signed up without a referral:
 
--- NOT EXISTS is NULL-safe:
-SELECT first_name FROM passengers p
-WHERE NOT EXISTS (
-    SELECT 1 FROM bookings b
-    WHERE b.passenger_id = p.passenger_id
-    -- NULL passenger_ids never match p.passenger_id (an actual value)
-    -- so those rows don't affect the EXISTS result
-);
+```sql
+-- "Customers who never referred anyone": looks right, returns ZERO rows
+SELECT first_name, last_name
+FROM customers
+WHERE customer_id NOT IN (SELECT referred_by FROM customers);
 ```
+
+```sql
+-- NOT EXISTS is NULL-safe: returns the 20 customers who never referred anyone
+SELECT c.first_name, c.last_name
+FROM customers c
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM customers r
+    WHERE r.referred_by = c.customer_id
+    -- rows with a NULL referred_by never match an actual id,
+    -- so they can't affect the result
+)
+ORDER BY c.customer_id;
+```
+
+Why `NOT IN` fails: for customer 26, `26 NOT IN (1, 2, NULL, ...)` means `26 <> 1 AND 26 <> 2 AND 26 <> NULL AND ...`. The comparison with NULL is UNKNOWN, so the whole condition is UNKNOWN, and `WHERE` drops the row. Every row hits that NULL, so every row is dropped. If you must use `NOT IN`, filter the NULLs out: `NOT IN (SELECT referred_by FROM customers WHERE referred_by IS NOT NULL)`.
 
 ---
 
 ## 6. IN vs EXISTS vs JOIN — When to Use Which
 
 ```
-Scenario: Find passengers who have bookings
+Scenario: Find customers who have placed orders
 
 IN:
-  SELECT * FROM passengers
-  WHERE passenger_id IN (SELECT passenger_id FROM bookings);
+  SELECT * FROM customers
+  WHERE customer_id IN (SELECT customer_id FROM orders);
 
 EXISTS:
-  SELECT * FROM passengers p
-  WHERE EXISTS (SELECT 1 FROM bookings b WHERE b.passenger_id = p.passenger_id);
+  SELECT * FROM customers c
+  WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id);
 
 JOIN:
-  SELECT DISTINCT p.*
-  FROM passengers p
-  JOIN bookings b ON b.passenger_id = p.passenger_id;
+  SELECT DISTINCT c.*
+  FROM customers c
+  JOIN orders o ON o.customer_id = c.customer_id;   -- DISTINCT: Dhruv alone has 12 orders
 ```
 
 | Approach | Best for | Caveat |
@@ -291,7 +310,7 @@ JOIN:
 | `JOIN` | Need columns from joined table | May need DISTINCT to avoid duplicates |
 | `LEFT JOIN + IS NULL` | "No match" pattern | Alternative to NOT EXISTS |
 
-PostgreSQL's query planner often converts `IN (subquery)` into a semi-join internally — the performance of IN and EXISTS tends to be similar in modern PostgreSQL. The preference is usually readability and correctness.
+PostgreSQL's planner turns `IN (subquery)` and `EXISTS` into the same semi-join, so they usually perform the same; choose for readability and correctness. `NOT IN` is different: because of the NULL rule above, the planner can't turn it into an anti-join, so `NOT EXISTS` is often faster as well as safer.
 
 ---
 
@@ -302,123 +321,119 @@ CTEs (Common Table Expressions) define named temporary result sets at the top of
 ### Basic CTE syntax
 
 ```sql
-WITH cte_name AS (
-    SELECT ...
-    FROM ...
-    WHERE ...
+WITH sale_night_orders AS (               -- name the step
+    SELECT order_id, customer_id, total_amount
+    FROM orders
+    WHERE date(order_date) = '2026-11-07'
+      AND status <> 'CANCELLED'
 )
-SELECT *
-FROM cte_name;
+SELECT COUNT(*)                     AS orders,  -- then use it like a table
+       ROUND(SUM(total_amount), 2)  AS revenue
+FROM sale_night_orders;
 ```
 
 ### Multiple CTEs — building complex logic step by step
 
 ```sql
--- Step 1: Calculate revenue per route
--- Step 2: Rank routes within each airline
--- Step 3: Show only the top route per airline
+-- Step 1: revenue per product (cancelled orders excluded)
+-- Step 2: rank products within each category
+-- Step 3: keep the best seller per category
 
-WITH route_revenue AS (
-    SELECT
-        r.route_id,
-        r.airline_id,
-        a1.iata_code || '→' || a2.iata_code AS route_label,
-        r.distance_km,
-        COUNT(b.booking_id)              AS bookings,
-        ROUND(SUM(b.fare), 0)            AS revenue
-    FROM bookings b
-    JOIN flights   f  ON b.flight_id  = f.flight_id
-    JOIN routes    r  ON f.route_id   = r.route_id
-    JOIN airports  a1 ON r.origin_id  = a1.airport_id
-    JOIN airports  a2 ON r.dest_id    = a2.airport_id
-    WHERE b.status = 'confirmed'
-    GROUP BY r.route_id, r.airline_id, a1.iata_code, a2.iata_code, r.distance_km
+WITH product_sales AS (
+    SELECT p.product_id,
+           p.name,
+           p.category_id,
+           SUM(oi.quantity)                 AS units,
+           SUM(oi.quantity * oi.unit_price) AS revenue
+    FROM order_items oi
+    JOIN orders   o ON o.order_id   = oi.order_id
+    JOIN products p ON p.product_id = oi.product_id
+    WHERE o.status <> 'CANCELLED'
+    GROUP BY p.product_id, p.name, p.category_id
 ),
-ranked_routes AS (
+ranked AS (
     SELECT *,
-           ROW_NUMBER() OVER (PARTITION BY airline_id ORDER BY revenue DESC) AS rn
-    FROM route_revenue
+           ROW_NUMBER() OVER (PARTITION BY category_id ORDER BY revenue DESC) AS rn
+    FROM product_sales
 )
-SELECT
-    al.name          AS airline,
-    rr.route_label,
-    rr.distance_km,
-    rr.bookings,
-    rr.revenue       AS top_route_revenue
-FROM ranked_routes rr
-JOIN airlines al ON al.airline_id = rr.airline_id
-WHERE rr.rn = 1
-ORDER BY rr.revenue DESC;
+SELECT cat.name AS category,
+       r.name   AS best_seller,
+       r.units,
+       r.revenue
+FROM ranked r
+JOIN categories cat ON cat.category_id = r.category_id
+WHERE r.rn = 1
+ORDER BY r.revenue DESC;
+-- Headphones leads: 18 noise-cancelling headphones for ₹1,21,982
 ```
 
-### CTE for readable passenger analytics
+### CTE for readable customer analytics
 
 ```sql
-WITH passenger_bookings AS (
-    SELECT
-        p.passenger_id,
-        p.first_name || ' ' || p.last_name  AS full_name,
-        p.tier,
-        p.total_miles,
-        COUNT(b.booking_id)                  AS booking_count,
-        ROUND(SUM(b.fare), 0)                AS total_spent,
-        ROUND(AVG(b.fare), 0)                AS avg_fare,
-        MIN(b.booking_date)                  AS first_booking,
-        MAX(b.booking_date)                  AS latest_booking
-    FROM passengers p
-    LEFT JOIN bookings b ON b.passenger_id = p.passenger_id
-                         AND b.status = 'confirmed'
-    GROUP BY p.passenger_id, p.first_name, p.last_name, p.tier, p.total_miles
+WITH customer_orders AS (
+    SELECT c.customer_id,
+           c.first_name || ' ' || c.last_name AS customer,
+           c.tier,
+           COUNT(o.order_id)                  AS order_count,
+           COALESCE(SUM(o.total_amount), 0)   AS total_spent,
+           MIN(o.order_date)                  AS first_order,
+           MAX(o.order_date)                  AS latest_order
+    FROM customers c
+    LEFT JOIN orders o ON o.customer_id = c.customer_id
+                      AND o.status <> 'CANCELLED'
+    GROUP BY c.customer_id, c.first_name, c.last_name, c.tier
 ),
 tier_averages AS (
     SELECT tier,
-           ROUND(AVG(booking_count), 1)  AS avg_bookings_in_tier,
-           ROUND(AVG(total_spent), 0)    AS avg_spend_in_tier
-    FROM passenger_bookings
+           ROUND(AVG(order_count), 1) AS avg_orders_in_tier,
+           ROUND(AVG(total_spent))    AS avg_spend_in_tier
+    FROM customer_orders
     GROUP BY tier
 )
-SELECT
-    pb.full_name,
-    pb.tier,
-    pb.booking_count,
-    ta.avg_bookings_in_tier,
-    pb.booking_count - ta.avg_bookings_in_tier AS bookings_vs_tier_avg,
-    pb.total_spent,
-    ta.avg_spend_in_tier,
-    pb.total_spent - ta.avg_spend_in_tier      AS spend_vs_tier_avg
-FROM passenger_bookings pb
-JOIN tier_averages ta ON ta.tier = pb.tier
-ORDER BY pb.tier, pb.total_spent DESC;
+SELECT co.customer,
+       co.tier,
+       co.order_count,
+       ta.avg_orders_in_tier,
+       co.total_spent,
+       ta.avg_spend_in_tier,
+       ROUND(co.total_spent - ta.avg_spend_in_tier) AS spend_vs_tier_avg
+FROM customer_orders co
+JOIN tier_averages ta ON ta.tier = co.tier
+ORDER BY co.tier, co.total_spent DESC;
 ```
 
 ### Reusing a CTE multiple times
 
-```sql
--- Without CTE: must repeat the subquery
-SELECT * FROM (complex_subquery) WHERE ...;
--- ... and again
-SELECT COUNT(*) FROM (complex_subquery);
+Without a CTE, a query that needs the same intermediate result twice has to repeat the whole subquery. With a CTE, you define it once and reference it as often as you need:
 
--- With CTE: define once, reference many times
-WITH expensive_bookings AS (
-    SELECT b.*, p.tier, p.total_miles
-    FROM bookings b
-    JOIN passengers p ON b.passenger_id = p.passenger_id
-    WHERE b.fare > 50000 AND b.status = 'confirmed'
+```sql
+-- Which tiers place the ₹10,000+ orders?
+WITH big_orders AS (
+    SELECT o.order_id, o.order_date, o.total_amount, c.tier
+    FROM orders o
+    JOIN customers c ON c.customer_id = o.customer_id
+    WHERE o.total_amount >= 10000
+      AND o.status <> 'CANCELLED'
 )
-SELECT COUNT(*) AS count_over_50k FROM expensive_bookings;
--- (can reference expensive_bookings again in the same query)
+SELECT tier,
+       COUNT(*) AS big_orders,
+       ROUND(100.0 * COUNT(*) / (SELECT COUNT(*) FROM big_orders), 1) AS pct_of_big_orders
+FROM big_orders                          -- first reference
+GROUP BY tier
+ORDER BY big_orders DESC;                -- the scalar subquery is the second reference
+-- Silver customers place 5 of the 9 big orders
 ```
 
 ---
 
 ## 8. Recursive CTEs — Hierarchical Data
 
-Recursive CTEs solve hierarchical problems: org charts, category trees, route networks, bill-of-materials.
+Recursive CTEs solve hierarchical problems: category trees, org charts, referral chains, bill-of-materials, and number or date series.
 
 ### Structure
 
 ```sql
+-- not runnable: template
 WITH RECURSIVE cte_name AS (
     -- Anchor member (base case)
     SELECT ...
@@ -438,9 +453,8 @@ SELECT * FROM cte_name;
 ### Generate a sequence of numbers
 
 ```sql
--- SQLite supports recursive CTEs:
-WITH RECURSIVE nums AS (
-    SELECT 1 AS n
+WITH RECURSIVE nums(n) AS (
+    SELECT 1
     UNION ALL
     SELECT n + 1 FROM nums WHERE n < 20
 )
@@ -448,56 +462,121 @@ SELECT n FROM nums;
 -- Returns: 1, 2, 3, ..., 20
 ```
 
-### Generate a date series (useful for filling gaps in data)
+### Generate a date series (fill the gaps in a report)
+
+A sales report grouped by day has no row for a day with no orders. Generate every date first, then `LEFT JOIN` the orders onto it:
 
 ```sql
--- Generate every date in June 2025
-WITH RECURSIVE dates AS (
-    SELECT DATE('2025-06-01') AS dt
+-- Every day from 1 to 9 November 2026, including days with zero orders
+WITH RECURSIVE days(day) AS (
+    SELECT date('2026-11-01')
     UNION ALL
-    SELECT DATE(dt, '+1 day')
-    FROM dates
-    WHERE dt < DATE('2025-06-30')
+    SELECT date(day, '+1 day')
+    FROM days
+    WHERE day < '2026-11-09'
 )
-SELECT dt FROM dates;
+SELECT d.day, COUNT(o.order_id) AS orders
+FROM days d
+LEFT JOIN orders o ON date(o.order_date) = d.day
+GROUP BY d.day
+ORDER BY d.day;
+-- 2 and 4 November show 0; 7 November (sale night) shows 22
 ```
 
-### Org chart traversal
+PostgreSQL has `generate_series('2026-11-01'::date, '2026-11-09', interval '1 day')` for this; the recursive CTE works in both.
+
+### Walk down a tree: the category hierarchy
+
+ShopNorth's `categories` table stores each category's `parent_id`. One recursive query returns the whole subtree with depth and path:
 
 ```sql
--- Create a temporary employee hierarchy for demonstration:
--- (using the airline data: imagine airports connected in a hub-and-spoke network)
-
--- Find all airports reachable from Delhi (DEL) within 2 hops
-WITH RECURSIVE reachable AS (
-    -- Anchor: start at Delhi
-    SELECT dest_id AS airport_id, 1 AS hops
-    FROM routes r
-    JOIN airports a ON r.origin_id = a.airport_id
-    WHERE a.iata_code = 'DEL'
+WITH RECURSIVE tree AS (
+    -- Anchor: the top-level category
+    SELECT category_id, name, parent_id, 0 AS depth, name AS path
+    FROM categories
+    WHERE name = 'Electronics'
 
     UNION ALL
 
-    -- Recursive: find airports reachable from already-found airports
-    SELECT r.dest_id, reachable.hops + 1
-    FROM routes r
-    JOIN reachable ON r.origin_id = reachable.airport_id
-    WHERE reachable.hops < 2   -- ← termination condition
+    -- Recursive: the children of every category found so far
+    SELECT c.category_id, c.name, c.parent_id, t.depth + 1, t.path || ' > ' || c.name
+    FROM categories c
+    JOIN tree t ON c.parent_id = t.category_id
+    WHERE t.depth < 10                     -- ← termination guard
 )
-SELECT DISTINCT
-    a.iata_code,
-    a.city,
-    a.country,
-    MIN(reachable.hops) AS min_hops_from_del
-FROM reachable
-JOIN airports a ON a.airport_id = reachable.airport_id
-GROUP BY a.airport_id, a.iata_code, a.city, a.country
-ORDER BY min_hops_from_del, a.iata_code;
+SELECT depth, path FROM tree ORDER BY path;
+-- Electronics > Audio > Headphones, Electronics > Audio > Speakers, ...
+```
+
+### Walk up a tree: breadcrumbs for a product page
+
+```sql
+WITH RECURSIVE crumbs AS (
+    -- Anchor: the product's own category
+    SELECT cat.category_id, cat.name, cat.parent_id, 0 AS level
+    FROM products p
+    JOIN categories cat ON cat.category_id = p.category_id
+    WHERE p.sku = 'HEADPHONE-NC-01'
+
+    UNION ALL
+
+    -- Recursive: the parent of the last category found
+    SELECT parent.category_id, parent.name, parent.parent_id, crumbs.level + 1
+    FROM categories parent
+    JOIN crumbs ON parent.category_id = crumbs.parent_id
+)
+SELECT group_concat(name, ' > ') AS breadcrumb
+FROM (SELECT name FROM crumbs ORDER BY level DESC);
+-- Electronics > Audio > Headphones
+```
+
+`group_concat` is SQLite's name; PostgreSQL uses `string_agg(name, ' > ' ORDER BY level DESC)`.
+
+### All products under a category, at any depth
+
+```sql
+-- The query behind the "Electronics" filter page
+WITH RECURSIVE subtree(category_id) AS (
+    SELECT category_id FROM categories WHERE name = 'Electronics'
+    UNION ALL
+    SELECT c.category_id
+    FROM categories c
+    JOIN subtree s ON c.parent_id = s.category_id
+)
+SELECT COUNT(*) AS products_under_electronics
+FROM products
+WHERE category_id IN (SELECT category_id FROM subtree);
+-- 15: no product sits directly in Electronics; they're all in its subcategories
+```
+
+### Follow a chain: who joined through whose referral
+
+```sql
+WITH RECURSIVE chain AS (
+    SELECT customer_id,
+           first_name || ' ' || last_name AS customer,
+           0 AS generation,
+           first_name AS path
+    FROM customers
+    WHERE customer_id = 1                  -- Aarav Mehta
+
+    UNION ALL
+
+    SELECT c.customer_id,
+           c.first_name || ' ' || c.last_name,
+           ch.generation + 1,
+           ch.path || ' → ' || c.first_name
+    FROM customers c
+    JOIN chain ch ON c.referred_by = ch.customer_id
+    WHERE ch.generation < 10
+)
+SELECT generation, customer, path FROM chain ORDER BY generation, customer;
+-- Aarav → Vihaan → Shaurya → Riya: three generations of referrals
 ```
 
 <div class="callout-warn">
 
-**Infinite recursion**: if the recursive member has no termination condition, it runs forever (or until max depth is hit). PostgreSQL has a `max_recursive_iterations` setting (default 50,000). Always include a termination condition: a counter limit, a DISTINCT to avoid cycles, or a depth-limiting WHERE clause.
+**Infinite recursion**: if the recursive member never stops producing rows (a missing termination condition, or a cycle in the data such as a category that is its own grandparent), the query runs until it times out or fills temporary disk. PostgreSQL and SQLite have no recursion limit; SQL Server stops at 100 levels by default (`MAXRECURSION`) and MySQL at 1,000 (`cte_max_recursion_depth`). Always add a depth limit, and for data that could contain a cycle, track the visited ids in a path and skip them (Practice H1). In the playground, an unguarded query on a cycle never finishes and freezes the browser tab.
 
 </div>
 
@@ -508,72 +587,90 @@ ORDER BY min_hops_from_del, a.iata_code;
 | Approach | Readability | Reusability | Performance | Use when |
 |----------|-------------|-------------|-------------|----------|
 | **Subquery (inline)** | Low for complex | Not reusable | Same as CTE | Simple, one-off |
-| **CTE (WITH)** | High | Reuse in same query | Usually same* | Complex, multi-step |
-| **MATERIALIZED CTE** | High | Single query | Forces materialisation | CTE used 2+ times |
-| **Temp Table** | Medium | Multiple queries | Indexed, persistent | Multi-query pipelines |
+| **CTE (WITH)** | High | Reuse in same query | Usually same as a subquery* | Complex, multi-step |
+| **`AS MATERIALIZED` CTE** | High | Reuse in same query | Computed once; the planner can't push filters into it | You want an optimisation fence |
+| **Temp Table** | Medium | Multiple queries | Can be indexed; lasts for the session | Multi-query pipelines |
 
-*PostgreSQL's CTE behaviour changed in v12: before v12, CTEs were always materialised (computed once, result stored). In v12+, CTEs are inlined by default (treated like subqueries). Use `WITH ... AS MATERIALIZED (...)` to force materialisation.
+*PostgreSQL changed CTE behaviour in v12. Before v12, every CTE was materialised: computed once and stored, which also stopped the planner from pushing outer filters into it. From v12, a CTE referenced **once** (and without side effects) is inlined like a subquery; a CTE referenced **two or more times** is still materialised by default. Override either way with `AS MATERIALIZED` or `AS NOT MATERIALIZED`. SQLite (3.35+) follows the same rules and accepts the same keywords.
 
 ```sql
--- Force CTE materialisation (useful when CTE is used many times)
-WITH MATERIALIZED heavy_computation AS (
-    SELECT ...
-    FROM big_table
-    WHERE complex_conditions
+-- Computed once, then read twice
+WITH sale_night AS MATERIALIZED (
+    SELECT order_id, total_amount, coupon_code
+    FROM orders
+    WHERE date(order_date) = '2026-11-07'
+      AND status <> 'CANCELLED'
 )
-SELECT * FROM heavy_computation WHERE ...
+SELECT 'with coupon' AS slice, COUNT(*) AS orders, SUM(total_amount) AS revenue
+FROM sale_night WHERE coupon_code IS NOT NULL
 UNION ALL
-SELECT * FROM heavy_computation WHERE ...;
--- Without MATERIALIZED: PostgreSQL might run it twice
--- With MATERIALIZED: runs once, caches result
+SELECT 'without coupon', COUNT(*), SUM(total_amount)
+FROM sale_night WHERE coupon_code IS NULL;
+-- 15 of the 21 sale-night orders used a coupon
 ```
 
 ### When to use a Temp Table
 
 ```sql
--- Temp tables are useful in multi-step data processing:
--- PostgreSQL:
-CREATE TEMP TABLE confirmed_bookings AS
-SELECT b.*, p.tier, p.nationality
-FROM bookings b
-JOIN passengers p ON b.passenger_id = p.passenger_id
-WHERE b.status = 'confirmed';
+-- Temp tables help multi-step processing: compute once, index, query many times.
+-- Works in PostgreSQL and SQLite.
+DROP TABLE IF EXISTS completed_orders;
+
+CREATE TEMP TABLE completed_orders AS
+SELECT o.*, c.tier, c.city
+FROM orders o
+JOIN customers c ON c.customer_id = o.customer_id
+WHERE o.status IN ('DELIVERED', 'SHIPPED');
 
 -- Add an index for fast lookups
-CREATE INDEX idx_temp_bookings_tier ON confirmed_bookings(tier);
+CREATE INDEX idx_completed_orders_tier ON completed_orders(tier);
 
--- Now use in multiple queries without re-computing
-SELECT tier, SUM(fare) FROM confirmed_bookings GROUP BY tier;
-SELECT nationality, COUNT(*) FROM confirmed_bookings GROUP BY nationality;
+-- Now use it in several queries without recomputing
+SELECT city, COUNT(*) AS orders FROM completed_orders GROUP BY city;
+SELECT tier, SUM(total_amount) AS revenue FROM completed_orders GROUP BY tier;
 
--- Dropped automatically at end of session
+-- Dropped automatically at the end of the session
 ```
 
 ---
 
 ## 10. Lateral Joins (PostgreSQL)
 
-`LATERAL` lets a subquery in the `FROM` clause reference columns from earlier tables in the same `FROM` clause — like a correlated subquery that produces multiple rows.
+`LATERAL` lets a subquery in the `FROM` clause reference columns from earlier tables in the same `FROM` clause: a correlated subquery that can return several rows and several columns.
 
 ```sql
--- For each passenger, get their top 2 most expensive bookings
--- PostgreSQL only:
-SELECT p.first_name, p.last_name, p.tier,
-       top_bookings.class, top_bookings.fare, top_bookings.flight_number
-FROM passengers p
+-- postgres
+-- For each customer, their 2 biggest orders
+SELECT c.first_name, c.last_name, top_orders.order_id, top_orders.total_amount
+FROM customers c
 CROSS JOIN LATERAL (
-    SELECT b.class, b.fare, f.flight_number
-    FROM bookings b
-    JOIN flights f ON b.flight_id = f.flight_id
-    WHERE b.passenger_id = p.passenger_id    -- ← references outer p
-      AND b.status = 'confirmed'
-    ORDER BY b.fare DESC
-    LIMIT 2                                  -- ← top 2 per passenger
-) AS top_bookings
-ORDER BY p.last_name, top_bookings.fare DESC;
+    SELECT o.order_id, o.total_amount
+    FROM orders o
+    WHERE o.customer_id = c.customer_id    -- ← references the outer c
+      AND o.status <> 'CANCELLED'
+    ORDER BY o.total_amount DESC
+    LIMIT 2                                -- ← top 2 per customer
+) AS top_orders
+ORDER BY c.last_name, top_orders.total_amount DESC;
 ```
 
-Without LATERAL, you'd need window functions or correlated subqueries with LIMIT (which doesn't work in IN subqueries).
+`CROSS JOIN LATERAL` drops customers who have no orders; `LEFT JOIN LATERAL (...) ON true` keeps them. MySQL 8.0.14+ also supports `LATERAL`, and SQL Server's equivalent is `CROSS APPLY` / `OUTER APPLY`. SQLite has no `LATERAL`, so in the playground get the same result with `ROW_NUMBER()`:
+
+```sql
+WITH ranked AS (
+    SELECT o.customer_id, o.order_id, o.total_amount,
+           ROW_NUMBER() OVER (PARTITION BY o.customer_id ORDER BY o.total_amount DESC) AS rn
+    FROM orders o
+    WHERE o.status <> 'CANCELLED'
+)
+SELECT c.first_name, c.last_name, r.order_id, r.total_amount
+FROM customers c
+JOIN ranked r ON r.customer_id = c.customer_id
+WHERE r.rn <= 2
+ORDER BY c.last_name, r.total_amount DESC;
+```
+
+With an index on `orders(customer_id, total_amount)`, the `LATERAL` version reads just 2 index entries per customer, while `ROW_NUMBER()` ranks every order first. With many orders per customer and a small N, `LATERAL` usually wins.
 
 ---
 
@@ -583,13 +680,13 @@ Without LATERAL, you'd need window functions or correlated subqueries with LIMIT
 
 <div class="callout-scenario">
 
-**Scenario**: A marketing export of "customers who have never ordered product category X" returns **zero** rows after a data migration, and the campaign is cancelled. **Decision**: The query used `WHERE customer_id NOT IN (SELECT customer_id FROM orders ...)`, and the migration introduced a few orders with `customer_id IS NULL`. `NOT IN` against a list containing NULL evaluates to unknown for every row, so nothing is returned. Use `NOT EXISTS` (NULL-safe), and add a NOT NULL constraint on `orders.customer_id`.
+**Scenario**: A marketing export of "customers who have never ordered from category X" returns **zero** rows after a data migration, and the campaign is cancelled. **Decision**: The query used `WHERE customer_id NOT IN (SELECT customer_id FROM orders ...)`, and the migration introduced a few orders with `customer_id IS NULL`. `NOT IN` against a list containing NULL evaluates to unknown for every row, so nothing is returned. Use `NOT EXISTS` (NULL-safe), and add a NOT NULL constraint on `orders.customer_id`.
 
 </div>
 
 <div class="callout-scenario">
 
-**Scenario**: A product catalog stores categories as `(id, parent_id)`. The website needs breadcrumbs ("Electronics > Phones > Android") and the list of all subcategories under "Electronics" for filters; the application loops with one query per level (N+1 queries, slow pages). **Decision**: A **recursive CTE** fetches the whole subtree or ancestor path in one query. Add a depth limit and cycle protection, since bad data can create loops.
+**Scenario**: A product catalog stores categories as `(id, parent_id)`, exactly like the playground's `categories` table. The website needs breadcrumbs ("Electronics > Audio > Headphones") and the list of all subcategories under "Electronics" for filters; the application loops with one query per level (N+1 queries, slow pages). **Decision**: A **recursive CTE** fetches the whole subtree or ancestor path in one query. Add a depth limit and cycle protection, since bad data can create loops.
 
 </div>
 
@@ -599,35 +696,39 @@ Run these in the **SQL Playground** above.
 
 ### 🟢 Low — Build the reflexes
 
-**L1.** Find bookings with a fare above the average fare of all bookings.
+**L1.** Find orders (not cancelled) whose total is above the average order total.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT booking_id, class, fare
-FROM bookings
-WHERE fare > (SELECT AVG(fare) FROM bookings)
-ORDER BY fare DESC;
+SELECT order_id, order_date, total_amount
+FROM orders
+WHERE status <> 'CANCELLED'
+  AND total_amount > (SELECT AVG(total_amount) FROM orders WHERE status <> 'CANCELLED')
+ORDER BY total_amount DESC;
 ```
 
-A **non-correlated** scalar subquery — evaluated once.
+A **non-correlated** scalar subquery: evaluated once. 38 orders beat the ₹4,186.90 average. Note that the subquery needs the same `status` filter as the outer query; otherwise you're comparing against a different population.
 
 </details>
 
-**L2.** List passengers who have at least one `first`-class booking, using `EXISTS`.
+**L2.** List customers who have paid by card at least once, using `EXISTS`.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-SELECT p.first_name, p.last_name
-FROM passengers p
+SELECT c.first_name, c.last_name
+FROM customers c
 WHERE EXISTS (
-  SELECT 1 FROM bookings b
-  WHERE b.passenger_id = p.passenger_id AND b.class = 'first'
-);
+  SELECT 1 FROM orders o
+  WHERE o.customer_id = c.customer_id AND o.payment_method = 'CARD'
+)
+ORDER BY c.last_name;
 ```
+
+15 customers. Each customer appears once, however many card orders they have: no `DISTINCT` needed, unlike the `JOIN` version.
 
 </details>
 
@@ -637,61 +738,72 @@ WHERE EXISTS (
 <summary>Show answer</summary>
 
 ```sql
-WITH avg_fare AS (SELECT AVG(fare) AS value FROM bookings)
-SELECT b.booking_id, b.class, b.fare
-FROM bookings b, avg_fare
-WHERE b.fare > avg_fare.value
-ORDER BY b.fare DESC;
+WITH avg_order AS (
+  SELECT AVG(total_amount) AS value FROM orders WHERE status <> 'CANCELLED'
+)
+SELECT o.order_id, o.order_date, o.total_amount
+FROM orders o, avg_order
+WHERE o.status <> 'CANCELLED'
+  AND o.total_amount > avg_order.value
+ORDER BY o.total_amount DESC;
 ```
+
+The comma join with a one-row CTE is a common idiom: it makes `avg_order.value` available on every row.
 
 </details>
 
 ### 🟡 Medium — Apply it
 
-**M1.** For each booking, show how its fare compares with the average fare **of its own class** (a correlated subquery), then rewrite it with a window function.
+**M1.** For each product, show how its price compares with the average price **of its own category** (a correlated subquery), then rewrite it with a window function.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
 -- Correlated subquery: re-evaluated per row
-SELECT b.booking_id, b.class, b.fare,
-       ROUND(b.fare - (SELECT AVG(b2.fare) FROM bookings b2 WHERE b2.class = b.class), 0) AS diff_from_class_avg
-FROM bookings b;
+SELECT p.name, p.category_id, p.price,
+       ROUND(p.price - (SELECT AVG(p2.price) FROM products p2
+                        WHERE p2.category_id = p.category_id)) AS diff_from_category_avg
+FROM products p
+ORDER BY p.category_id, p.price DESC;
 
 -- Window function: one pass, usually faster
-SELECT booking_id, class, fare,
-       ROUND(fare - AVG(fare) OVER (PARTITION BY class), 0) AS diff_from_class_avg
-FROM bookings;
+SELECT name, category_id, price,
+       ROUND(price - AVG(price) OVER (PARTITION BY category_id)) AS diff_from_category_avg
+FROM products
+ORDER BY category_id, price DESC;
 ```
+
+Both return the same 28 rows; the Pressure Cooker is exactly at its category average (difference 0).
 
 </details>
 
-**M2.** Using CTEs, find the airline whose confirmed revenue is the highest, and show its share of total revenue.
+**M2.** Using CTEs, compute each brand's share of line revenue (quantity × unit price, cancelled orders excluded). Which brand leads?
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-WITH airline_revenue AS (
-  SELECT al.name, SUM(b.fare) AS revenue
-  FROM bookings b
-  JOIN flights  f  ON f.flight_id   = b.flight_id
-  JOIN routes   r  ON r.route_id    = f.route_id
-  JOIN airlines al ON al.airline_id = r.airline_id
-  WHERE b.status = 'confirmed'
-  GROUP BY al.airline_id, al.name
+WITH brand_revenue AS (
+  SELECT b.name, SUM(oi.quantity * oi.unit_price) AS revenue
+  FROM order_items oi
+  JOIN orders   o ON o.order_id   = oi.order_id
+  JOIN products p ON p.product_id = oi.product_id
+  JOIN brands   b ON b.brand_id   = p.brand_id
+  WHERE o.status <> 'CANCELLED'
+  GROUP BY b.brand_id, b.name
 ),
-total AS (SELECT SUM(revenue) AS value FROM airline_revenue)
-SELECT a.name, a.revenue, ROUND(100.0 * a.revenue / t.value, 1) AS share_pct
-FROM airline_revenue a, total t
-ORDER BY a.revenue DESC
-LIMIT 1;
+total AS (SELECT SUM(revenue) AS value FROM brand_revenue)
+SELECT br.name, br.revenue, ROUND(100.0 * br.revenue / t.value, 1) AS share_pct
+FROM brand_revenue br, total t
+ORDER BY br.revenue DESC;
 ```
+
+Aurora Audio leads with 40.6%. The brands add up to ₹4,76,680, more than the ₹4,68,932.90 of order totals: line revenue is before order-level coupon discounts. Always state which one a report uses.
 
 </details>
 
-**M3.** Generate the numbers 1-10 with a recursive CTE, then use the same technique to list each of the next 7 days as dates.
+**M3.** Generate the numbers 1-10 with a recursive CTE, then use the same technique to list the 7 days from 1 to 7 November 2026.
 
 <details>
 <summary>Show answer</summary>
@@ -703,11 +815,13 @@ WITH RECURSIVE n(i) AS (
   SELECT i + 1 FROM n WHERE i < 10
 )
 SELECT i FROM n;
+```
 
+```sql
 WITH RECURSIVE d(day) AS (
-  SELECT date('2025-06-01')
+  SELECT date('2026-11-01')
   UNION ALL
-  SELECT date(day, '+1 day') FROM d WHERE day < date('2025-06-07')
+  SELECT date(day, '+1 day') FROM d WHERE day < '2026-11-07'
 )
 SELECT day FROM d;          -- SQLite date functions; in PostgreSQL use generate_series
 ```
@@ -716,27 +830,58 @@ SELECT day FROM d;          -- SQLite date functions; in PostgreSQL use generate
 
 ### 🔴 High — Think like a senior
 
-**H1.** Given `employees(id, name, manager_id)`, write a recursive CTE returning every employee in the org tree under a given manager with their depth and the path from the top — safely, even if bad data contains a cycle. (PostgreSQL.)
+**H1.** Write a recursive CTE that returns every category under Electronics with its depth and full path, and that still terminates if bad data contains a cycle. Prove it by simulating a cycle: pretend Electronics' parent is Headphones.
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
--- postgres
-WITH RECURSIVE org AS (
-  SELECT id, name, manager_id, 0 AS depth, ARRAY[id] AS path
-  FROM employees WHERE id = :rootId
-  UNION ALL
-  SELECT e.id, e.name, e.manager_id, o.depth + 1, o.path || e.id
-  FROM employees e
-  JOIN org o ON e.manager_id = o.id
-  WHERE NOT e.id = ANY(o.path)          -- cycle guard
-    AND o.depth < 20                    -- depth guard
+WITH RECURSIVE
+cats AS (   -- simulated bad data: Electronics (1) now has Headphones (3) as its parent
+    SELECT category_id, name,
+           CASE WHEN category_id = 1 THEN 3 ELSE parent_id END AS parent_id
+    FROM categories
+),
+tree AS (
+    SELECT category_id, name, 0 AS depth,
+           '/' || category_id || '/' AS id_path,
+           name AS path
+    FROM cats
+    WHERE category_id = 1
+
+    UNION ALL
+
+    SELECT c.category_id, c.name, t.depth + 1,
+           t.id_path || c.category_id || '/',
+           t.path || ' > ' || c.name
+    FROM cats c
+    JOIN tree t ON c.parent_id = t.category_id
+    WHERE instr(t.id_path, '/' || c.category_id || '/') = 0   -- cycle guard: never revisit a node
+      AND t.depth < 20                                         -- depth guard
 )
-SELECT id, name, depth, path FROM org ORDER BY path;
+SELECT depth, path, id_path FROM tree ORDER BY path;
 ```
 
-PostgreSQL 14+ also supports the standard `CYCLE id SET is_cycle USING path` clause. Add an index on `employees(manager_id)` so each recursion step is an index lookup.
+The walk reaches Headphones, whose "child" is Electronics again; `/1/` is already in the path, so the guard stops it and the query returns the normal 7 rows. Wrapping the ids in slashes matters: without them, `instr` would find id `1` inside `/12/`.
+
+In PostgreSQL, keep the path as an array:
+
+```sql
+-- postgres
+WITH RECURSIVE tree AS (
+  SELECT category_id, name, 0 AS depth, ARRAY[category_id] AS id_path
+  FROM categories WHERE category_id = 1
+  UNION ALL
+  SELECT c.category_id, c.name, t.depth + 1, t.id_path || c.category_id
+  FROM categories c
+  JOIN tree t ON c.parent_id = t.category_id
+  WHERE c.category_id <> ALL(t.id_path)   -- cycle guard
+    AND t.depth < 20                      -- depth guard
+)
+SELECT depth, name, id_path FROM tree ORDER BY id_path;
+```
+
+PostgreSQL 14+ also supports the standard `CYCLE category_id SET is_cycle USING path` clause. Add an index on `categories(parent_id)` so each recursion step is an index lookup.
 
 </details>
 
@@ -751,7 +896,7 @@ Refactor into named CTEs, one per logical step (filter base data → aggregate a
 
 ## 🛠️ Mini Project — Category Tree & Customer Segments
 
-**Goal**: Use subqueries and CTEs to solve two classic production problems. 1-2 evenings (PostgreSQL in Docker).
+**Goal**: Use subqueries and CTEs to solve two classic production problems. 1-2 evenings (PostgreSQL in Docker). Prototype the queries on the playground's 12-category tree first, then scale up.
 
 **Build**
 
@@ -771,7 +916,7 @@ Refactor into named CTEs, one per logical step (filter base data → aggregate a
 
 **Q: "What is the difference between a correlated and non-correlated subquery?"**
 
-A non-correlated subquery executes once and its result is used by the outer query — it's independent and can be run on its own. For example, WHERE fare > (SELECT AVG(fare) FROM bookings): the inner query runs once, produces a scalar value, and the outer query uses that value. A correlated subquery references a column from the outer query — it re-executes once for every row the outer query processes. For example, WHERE EXISTS (SELECT 1 FROM bookings WHERE passenger_id = p.passenger_id): the inner query uses p.passenger_id from the outer row. Correlated subqueries can be significantly slower at scale — O(n × scan) instead of O(n + scan). They're often replaceable with a JOIN or window function, which the query planner can optimise much better.
+A non-correlated subquery executes once and its result is used by the outer query — it's independent and can be run on its own. For example, WHERE total_amount > (SELECT AVG(total_amount) FROM orders): the inner query runs once, produces a scalar value, and the outer query uses that value. A correlated subquery references a column from the outer query, so logically it re-executes for every row the outer query processes. For example, WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id): the inner query uses c.customer_id from the outer row. Correlated subqueries can be significantly slower at scale — O(n × scan) instead of O(n + scan). They're often replaceable with a JOIN or window function, which the query planner can optimise much better; PostgreSQL already rewrites EXISTS and IN into semi-joins.
 
 </div>
 
@@ -779,7 +924,7 @@ A non-correlated subquery executes once and its result is used by the outer quer
 
 **Q: "Why is NOT EXISTS safer than NOT IN when the subquery might return NULLs?"**
 
-NOT IN with a subquery evaluates to unknown (NULL) if any value in the subquery result is NULL. Here's why: NOT IN (1, 2, NULL) translates to col != 1 AND col != 2 AND col != NULL. Since col != NULL is always NULL (unknown in three-valued logic), the entire expression is NULL. A NULL condition in WHERE is treated the same as FALSE — the row is excluded. Result: if the subquery returns any NULL, NOT IN returns zero rows — every row is silently excluded. NOT EXISTS doesn't have this problem: if the inner query uses a correlated reference to an actual outer-row value, NULLs in the inner table simply don't match that value, so they don't affect the EXISTS result. For this reason, NOT EXISTS is always preferred over NOT IN when the subquery column might be nullable.
+NOT IN with a subquery evaluates to unknown (NULL) if any value in the subquery result is NULL. Here's why: NOT IN (1, 2, NULL) translates to col != 1 AND col != 2 AND col != NULL. Since col != NULL is always NULL (unknown in three-valued logic), the entire expression is NULL. A NULL condition in WHERE is treated the same as FALSE — the row is excluded. Result: if the subquery returns any NULL, NOT IN returns zero rows — every row is silently excluded. In ShopNorth's playground, customers whose id is NOT IN (SELECT referred_by FROM customers) returns nothing, because most customers have no referrer. NOT EXISTS doesn't have this problem: the correlated reference compares against an actual outer-row value, and NULLs in the inner table simply never match, so they don't affect the result. For this reason, NOT EXISTS is always preferred over NOT IN when the subquery column might be nullable, and it's often faster too, since the planner can run it as an anti-join.
 
 </div>
 
@@ -787,44 +932,40 @@ NOT IN with a subquery evaluates to unknown (NULL) if any value in the subquery 
 
 **Q: "What are CTEs and when would you use them over subqueries?"**
 
-A CTE (Common Table Expression), written with the WITH clause, defines a named temporary result set that you can reference in the main query. I prefer CTEs over subqueries when: the same subquery would be referenced more than once (with MATERIALIZED to ensure it runs only once); when the logic has multiple sequential steps and naming each step makes it readable — you can describe what each step does rather than nesting cryptic parentheses; and when working with recursive logic, which requires WITH RECURSIVE and can't be done with plain subqueries. Subqueries are fine for simple, one-off conditions in WHERE. The key point in PostgreSQL 12+: CTEs are inlined by default (same performance as subqueries), so the choice is mostly about readability and maintainability, not performance.
+A CTE (Common Table Expression), written with the WITH clause, defines a named temporary result set that you can reference in the main query. I prefer CTEs over subqueries when: the same intermediate result is needed more than once (PostgreSQL computes a CTE referenced twice only once); when the logic has multiple sequential steps and naming each step makes it readable — you can describe what each step does rather than nesting cryptic parentheses; and when working with recursive logic, which requires WITH RECURSIVE and can't be done with plain subqueries. Subqueries are fine for simple, one-off conditions in WHERE. The key point in PostgreSQL 12+: a CTE referenced once is inlined (same performance as a subquery), so the choice is mostly about readability and maintainability, not performance. AS MATERIALIZED and AS NOT MATERIALIZED override the default when the planner needs a hint.
 
 </div>
 
 <div class="callout-interview">
 
-**Q: "Write a query to find the top passenger by revenue for each airline."**
+**Q: "Write a query to find the top customer by spend in each city."**
 
 ```sql
 -- Model answer:
-WITH passenger_airline_spend AS (
-    SELECT
-        al.airline_id,
-        al.name     AS airline_name,
-        p.passenger_id,
-        p.first_name || ' ' || p.last_name AS passenger,
-        p.tier,
-        SUM(b.fare) AS total_spent
-    FROM bookings b
-    JOIN passengers p  ON b.passenger_id = p.passenger_id
-    JOIN flights    f  ON b.flight_id    = f.flight_id
-    JOIN routes     r  ON f.route_id     = r.route_id
-    JOIN airlines   al ON r.airline_id   = al.airline_id
-    WHERE b.status = 'confirmed'
-    GROUP BY al.airline_id, al.name, p.passenger_id, p.first_name, p.last_name, p.tier
+WITH customer_spend AS (
+    SELECT c.customer_id,
+           c.first_name || ' ' || c.last_name AS customer,
+           c.city,
+           c.tier,
+           SUM(o.total_amount) AS total_spent
+    FROM customers c
+    JOIN orders o ON o.customer_id = c.customer_id
+    WHERE o.status <> 'CANCELLED'
+      AND c.city IS NOT NULL
+    GROUP BY c.customer_id, c.first_name, c.last_name, c.city, c.tier
 ),
 ranked AS (
     SELECT *,
-           ROW_NUMBER() OVER (PARTITION BY airline_id ORDER BY total_spent DESC) AS rn
-    FROM passenger_airline_spend
+           ROW_NUMBER() OVER (PARTITION BY city ORDER BY total_spent DESC) AS rn
+    FROM customer_spend
 )
-SELECT airline_name, passenger, tier, ROUND(total_spent, 0) AS total_spent
+SELECT city, customer, tier, total_spent
 FROM ranked
 WHERE rn = 1
 ORDER BY total_spent DESC;
 ```
 
-> *"I'd use two CTEs: the first joins all 6 tables and aggregates spend per passenger per airline. The second applies ROW_NUMBER() with PARTITION BY airline_id so each airline gets its own ranking. Finally the outer query filters WHERE rn = 1 to get only the top passenger per airline. This pattern — aggregate, rank, filter — is the template for 'top N per group' problems, which appear constantly in data engineering interviews."*
+> *"I'd use two CTEs: the first aggregates spend per customer, excluding cancelled orders. The second applies ROW_NUMBER() with PARTITION BY city so each city gets its own ranking. The outer query keeps rn = 1. This pattern — aggregate, rank, filter — is the template for 'top N per group' problems. I'd also ask about ties: ROW_NUMBER picks one winner arbitrarily, RANK keeps all tied customers. In this data the answer is also a good reminder that tier isn't spend: Mumbai's top spender is a silver customer, not the platinum one."*
 
 </div>
 
@@ -832,7 +973,7 @@ ORDER BY total_spent DESC;
 
 **Q: "How do recursive CTEs work?"**
 
-A recursive CTE has two parts separated by UNION ALL. The anchor member is a regular query that defines the starting rows — the base case. The recursive member references the CTE itself and adds rows based on the previous iteration's result. PostgreSQL repeats the recursive member until it produces no new rows, building up the full result set. The termination condition is usually a WHERE clause that limits depth or checks for cycles. The classic use cases are: traversing org charts (employee-manager relationships), navigating category hierarchies, finding shortest paths in a graph, or generating date/number sequences. A critical safety measure: always include a depth counter or cycle detection, otherwise an infinite loop will run until PostgreSQL's recursion limit or your query times out.
+A recursive CTE has two parts separated by UNION ALL. The anchor member is a regular query that defines the starting rows — the base case. The recursive member references the CTE itself and adds rows based on the previous iteration's result. The database repeats the recursive member until it produces no new rows, building up the full result set. The termination condition is usually a WHERE clause that limits depth or checks for cycles. The classic use cases are: category hierarchies (breadcrumbs, everything under a department), org charts, referral chains, graph traversal, and generating date or number sequences. A critical safety measure: always include a depth counter or cycle detection. PostgreSQL has no recursion limit, so a cycle in the data runs until the query times out or temp space runs out; SQL Server stops at 100 levels by default.
 
 </div>
 
@@ -840,13 +981,13 @@ A recursive CTE has two parts separated by UNION ALL. The anchor member is a reg
 
 ## Your Practice Checklist
 
-- [ ] Write a scalar subquery that compares each flight's load to the overall average
-- [ ] Use a derived table in FROM to find the top 3 routes by revenue
-- [ ] Write a correlated subquery to find each passenger's most expensive booking
-- [ ] Rewrite the correlated subquery as a JOIN — compare the two approaches
-- [ ] Use NOT EXISTS to find passengers with no confirmed bookings
+- [ ] Write a scalar subquery that compares each product's price with the catalog average
+- [ ] Use a derived table in FROM to find the top 5 customers by spend
+- [ ] Write a correlated subquery to find each customer's biggest order
+- [ ] Rewrite the correlated subquery as a JOIN + GROUP BY and compare the two approaches
+- [ ] Run the NOT IN query on `referred_by`, see zero rows, then fix it with NOT EXISTS
 - [ ] Write a CTE with 3 named steps to produce a complex report
-- [ ] Try a recursive CTE: generate the numbers 1-50
+- [ ] Use a recursive CTE to print the breadcrumb for any product
 - [ ] Use the "CTE + ROW_NUMBER() + WHERE rn = 1" pattern to get top per group
 
 ## Related Topics

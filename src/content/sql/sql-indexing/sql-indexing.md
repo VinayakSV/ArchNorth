@@ -8,7 +8,7 @@
 </div>
 <!-- sdlc-stage:end -->
 
-> Every query below runs in the **SQL Playground** above (SQLite in your browser). Use `EXPLAIN QUERY PLAN` to watch the database change its mind.
+> Every query below runs in the **SQL Playground** above (SQLite in your browser, loaded with ShopNorth's orders, customers and products). Use `EXPLAIN QUERY PLAN` to watch the database change its mind.
 
 ---
 
@@ -99,33 +99,39 @@ Try this in the playground **right now**:
 
 ```sql
 EXPLAIN QUERY PLAN
-SELECT * FROM bookings WHERE passenger_id = 7;
+SELECT * FROM orders WHERE customer_id = 7;
 ```
 
-You'll see something like `SCAN bookings` — SQLite reads every booking row. (Older SQLite versions print `SCAN TABLE bookings`.)
+You'll see `SCAN orders` — SQLite reads every order row. (Older SQLite versions print `SCAN TABLE orders`.)
 
 Now create an index and ask again:
 
 ```sql
-CREATE INDEX idx_bookings_passenger ON bookings(passenger_id);
+CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);
 
 EXPLAIN QUERY PLAN
-SELECT * FROM bookings WHERE passenger_id = 7;
+SELECT * FROM orders WHERE customer_id = 7;
 ```
 
-Now: `SEARCH bookings USING INDEX idx_bookings_passenger (passenger_id=?)`. Same query, completely different access path.
+Now: `SEARCH orders USING INDEX idx_orders_customer (customer_id=?)`. Same query, completely different access path.
 
 <div class="callout-tip">
 
-**Applying this** — In PostgreSQL, always use `EXPLAIN (ANALYZE, BUFFERS)` in a staging database with production-like data. Plans on a 100-row dev database lie — the planner will happily seq-scan a tiny table even when an index exists, because that's genuinely faster for 100 rows.
+**Applying this** — In PostgreSQL, always use `EXPLAIN (ANALYZE, BUFFERS)` in a staging database with production-like data. Plans on a 100-row dev database lie — the planner will happily seq-scan a tiny table even when an index exists, because that's genuinely faster for 100 rows. (SQLite's planner doesn't weigh table size unless you run `ANALYZE`, which is why the playground's 117 orders still show index use.)
+
+</div>
+
+<div class="callout-info">
+
+**The playground keeps your indexes** until you reload the page, and the experiments below build on each other in order. `IF NOT EXISTS` lets you re-run a block safely. To start an experiment over, reload the page or run `DROP INDEX idx_name;`.
 
 </div>
 
 ### PostgreSQL plan cheat sheet
 
 ```text
-Seq Scan on bookings  (cost=0.00..18334.00 rows=5 width=64) (actual time=0.02..95.1 rows=5 loops=1)
-  Filter: (passenger_id = 7)
+Seq Scan on orders  (cost=0.00..18334.00 rows=5 width=64) (actual time=0.02..95.1 rows=5 loops=1)
+  Filter: (customer_id = 7)
   Rows Removed by Filter: 999995        <-- the smoking gun
 ```
 
@@ -135,45 +141,59 @@ Seq Scan on bookings  (cost=0.00..18334.00 rows=5 width=64) (actual time=0.02..9
 
 ## 4. Single-Column Indexes — The Basics
 
-### Scenario: "Show me a passenger's booking history" is slow
+### Scenario: "My Orders" is slow
 
-The booking history page runs:
+The "My Orders" page runs this for the signed-in customer:
 
 ```sql
-SELECT booking_id, flight_id, fare, status
-FROM bookings
-WHERE passenger_id = ?
-ORDER BY booking_date DESC;
+SELECT order_id, order_date, status, total_amount
+FROM orders
+WHERE customer_id = ?
+ORDER BY order_date DESC;
 ```
 
 ❌ **Wrong instinct**: "Add more RAM to the DB server." The query reads the whole table no matter how much RAM you have.
 
-✅ **Right fix**: index the column in the `WHERE` clause.
+✅ **Right fix**: index the column in the `WHERE` clause (you already did, in section 3):
 
 ```sql
-CREATE INDEX idx_bookings_passenger ON bookings(passenger_id);
+CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);
 ```
 
 ### Which columns deserve an index?
 
 | Put an index on... | Why |
 |--------------------|-----|
-| Foreign keys used in joins (`bookings.passenger_id`, `bookings.flight_id`) | PostgreSQL and SQLite do **not** auto-index foreign keys. MySQL InnoDB does. |
+| Foreign keys used in joins (`orders.customer_id`, `order_items.order_id`, `order_items.product_id`) | PostgreSQL and SQLite do **not** auto-index foreign keys. MySQL InnoDB does. |
 | Columns in frequent `WHERE` equality filters | Classic lookup |
 | Columns in `ORDER BY` of paginated queries | Avoids sorting the whole result set |
 | Columns with **high selectivity** (many distinct values: email, order_id) | The index narrows results a lot |
 
 | Think twice about... | Why |
 |----------------------|-----|
-| Low-cardinality columns alone (`status` with 4 values, `is_active`) | Index returns 25-50% of the table — a seq scan is usually cheaper |
+| Low-cardinality columns alone (`status` with a handful of values, `is_active`) | Index returns a large share of the table — a seq scan is usually cheaper |
 | Tiny tables (< a few thousand rows) | Whole table fits in a few pages |
 | Write-heavy tables with rarely-read columns | You pay on every insert for nothing |
 
 <div class="callout-scenario">
 
-**Scenario**: Your `bookings` table has a `status` column: 92% `confirmed`, 5% `cancelled`, 3% `pending`. Ops queries `WHERE status = 'pending'` every minute. **Decision**: A normal index on `status` is mostly wasted, but a **partial index** is perfect: `CREATE INDEX idx_pending ON bookings(booking_date) WHERE status = 'pending';` — tiny, only 3% of rows, and exactly matches the hot query. Supported in PostgreSQL and SQLite (not MySQL).
+**Scenario**: ShopNorth's `orders.status` is `DELIVERED` or `SHIPPED` for almost every row; at any moment only a handful of orders are `PENDING_PAYMENT`. Every minute, a job looks for pending orders whose 15-minute payment window has expired (Chapter 3) and cancels them. **Decision**: A normal index on `status` is mostly wasted, but a **partial index** is perfect: `CREATE INDEX idx_orders_pending ON orders(order_date) WHERE status = 'PENDING_PAYMENT';` — tiny, holding only the pending rows, and exactly matching the hot query. Supported in PostgreSQL and SQLite (not MySQL).
 
 </div>
+
+Try it:
+
+```sql
+CREATE INDEX IF NOT EXISTS idx_orders_pending ON orders(order_date) WHERE status = 'PENDING_PAYMENT';
+
+EXPLAIN QUERY PLAN
+SELECT order_id, order_date
+FROM orders
+WHERE status = 'PENDING_PAYMENT'
+ORDER BY order_date;
+```
+
+The plan says `SCAN orders USING COVERING INDEX idx_orders_pending`. A scan is fine here: the partial index holds only the 2 pending orders, not all 117, and they're already sorted by `order_date`.
 
 ---
 
@@ -183,46 +203,46 @@ A composite index on `(a, b, c)` is sorted like a phone book: by `a`, then by `b
 
 ### The Leftmost Prefix Rule
 
-An index on `(passenger_id, status, booking_date)` can serve:
+An index on `(customer_id, status, order_date)` can serve:
 
 | Query filter | Uses index? | Why |
 |--------------|-------------|-----|
-| `passenger_id = 7` | ✅ Yes | Leftmost column |
-| `passenger_id = 7 AND status = 'confirmed'` | ✅ Yes | Leftmost two |
-| `passenger_id = 7 AND status = 'confirmed' AND booking_date > '2026-01-01'` | ✅ Fully | All three, range on last |
-| `status = 'confirmed'` | ❌ No (mostly) | Skips the first column — like finding a first name in a phone book sorted by surname |
-| `passenger_id = 7 AND booking_date > '2026-01-01'` | ⚠️ Partially | Uses `passenger_id`, then filters dates within that slice |
+| `customer_id = 7` | ✅ Yes | Leftmost column |
+| `customer_id = 7 AND status = 'DELIVERED'` | ✅ Yes | Leftmost two |
+| `customer_id = 7 AND status = 'DELIVERED' AND order_date > '2026-10-01'` | ✅ Fully | All three, range on last |
+| `status = 'DELIVERED'` | ❌ No (mostly) | Skips the first column — like finding a first name in a phone book sorted by surname. At best the database scans the whole index |
+| `customer_id = 7 AND order_date > '2026-10-01'` | ⚠️ Partially | Uses `customer_id`, then filters dates within that slice |
 
 ### The Golden Rule of Column Order
 
 > **Equality columns first, then range columns, then sort columns.**
 
 ```sql
--- Query: a passenger's confirmed bookings, newest first
-SELECT booking_id, fare
-FROM bookings
-WHERE passenger_id = ? AND status = 'confirmed'
-ORDER BY booking_date DESC;
+-- Query: a customer's delivered orders, newest first
+SELECT order_id, total_amount
+FROM orders
+WHERE customer_id = ? AND status = 'DELIVERED'
+ORDER BY order_date DESC;
 
--- ❌ Range/sort column first: can't use passenger_id efficiently
-CREATE INDEX idx_bad ON bookings(booking_date, passenger_id, status);
+-- ❌ Range/sort column first: can't use customer_id efficiently
+CREATE INDEX IF NOT EXISTS idx_bad ON orders(order_date, customer_id, status);
 
 -- ✅ Equalities first, sort column last: seek + pre-sorted result, no sort step
-CREATE INDEX idx_good ON bookings(passenger_id, status, booking_date);
+CREATE INDEX IF NOT EXISTS idx_good ON orders(customer_id, status, order_date);
 ```
 
 Try it in the playground:
 
 ```sql
-CREATE INDEX idx_good ON bookings(passenger_id, status, booking_date);
+CREATE INDEX IF NOT EXISTS idx_good ON orders(customer_id, status, order_date);
 
 EXPLAIN QUERY PLAN
-SELECT booking_id, fare FROM bookings
-WHERE passenger_id = 3 AND status = 'confirmed'
-ORDER BY booking_date DESC;
+SELECT order_id, total_amount FROM orders
+WHERE customer_id = 3 AND status = 'DELIVERED'
+ORDER BY order_date DESC;
 ```
 
-Notice there's **no** `USE TEMP B-TREE FOR ORDER BY` line — the index already delivers rows in order.
+You get `SEARCH orders USING INDEX idx_good (customer_id=? AND status=?)`, and there's **no** `USE TEMP B-TREE FOR ORDER BY` line — the index already delivers rows in date order. With only `idx_bad` available, SQLite would show `SCAN orders USING INDEX idx_bad`: it walks the *entire* index in date order, just to skip the sort, and checks every entry against the customer and status.
 
 <div class="callout-interview">
 
@@ -247,14 +267,12 @@ A normal index lookup is two steps: (1) find the key in the index, (2) follow th
 If **every column the query needs** is in the index, step 2 disappears. That's a **covering index**.
 
 ```sql
--- Query only needs passenger_id, booking_date, fare
-SELECT booking_date, fare FROM bookings WHERE passenger_id = 3;
-
-CREATE INDEX idx_cover ON bookings(passenger_id, booking_date, fare);
+-- The "My Orders" summary only needs customer_id, order_date, total_amount
+CREATE INDEX IF NOT EXISTS idx_cover ON orders(customer_id, order_date, total_amount);
 
 EXPLAIN QUERY PLAN
-SELECT booking_date, fare FROM bookings WHERE passenger_id = 3;
--- → SEARCH bookings USING COVERING INDEX idx_cover (passenger_id=?)
+SELECT order_date, total_amount FROM orders WHERE customer_id = 3;
+-- → SEARCH orders USING COVERING INDEX idx_cover (customer_id=?)
 ```
 
 | Database | How it shows up | Syntax to add non-key columns |
@@ -266,7 +284,7 @@ SELECT booking_date, fare FROM bookings WHERE passenger_id = 3;
 
 <div class="callout-tip">
 
-**Applying this** — Covering indexes are the #1 trick for hot read endpoints (dashboards, "my orders" pages). But `SELECT *` kills them instantly — the index can't cover every column. Selecting only the columns you need isn't just style; it unlocks index-only scans.
+**Applying this** — Covering indexes are the #1 trick for hot read endpoints (dashboards, "My Orders" pages). But `SELECT *` kills them instantly — the index can't cover every column. Selecting only the columns you need isn't just style; it unlocks index-only scans.
 
 </div>
 
@@ -297,12 +315,14 @@ A predicate is **sargable** ("Search ARGument ABLE") if the database can use an 
 
 | ❌ Non-sargable | ✅ Sargable rewrite |
 |----------------|--------------------|
-| `WHERE LOWER(email) = 'a@b.com'` | Store normalized, or create an expression index: `CREATE INDEX ON passengers(LOWER(email))` |
-| `WHERE YEAR(booking_date) = 2026` | `WHERE booking_date >= '2026-01-01' AND booking_date < '2027-01-01'` |
-| `WHERE fare * 1.18 > 5000` | `WHERE fare > 5000 / 1.18` |
-| `WHERE name LIKE '%sharma'` | Leading wildcard can't seek — use full-text / trigram (`pg_trgm`) index |
-| `WHERE CAST(flight_id AS TEXT) = '12'` | Compare with the correct type: `WHERE flight_id = 12` |
+| `WHERE LOWER(email) = 'a@b.com'` | Store normalized, or create an expression index: `CREATE INDEX ON customers(LOWER(email))` |
+| `WHERE date(order_date) = '2026-11-07'` | `WHERE order_date >= '2026-11-07' AND order_date < '2026-11-08'` |
+| `WHERE total_amount * 1.18 > 5000` | `WHERE total_amount > 5000 / 1.18` |
+| `WHERE last_name LIKE '%sharma'` | Leading wildcard can't seek — use full-text / trigram (`pg_trgm`) index |
+| `WHERE CAST(product_id AS TEXT) = '12'` | Compare with the correct type: `WHERE product_id = 12` |
 | `WHERE a = 1 OR b = 2` (separate indexes) | Often fine in PG (BitmapOr); otherwise `UNION ALL` of two indexed queries |
+
+The other SQL tutorials write `date(order_date) = '2026-11-07'` because it reads well on a 117-row table. On a real orders table, write the range.
 
 <div class="callout-warn">
 
@@ -339,39 +359,69 @@ Every index is a separate B-tree the database must update on `INSERT`, on `DELET
 
 ## 10. A Real Optimization Walkthrough
 
-**Symptom**: The "Top routes this month" admin report takes 9 seconds.
+**Symptom**: The "Top products this month" admin report takes 9 seconds on the production database.
 
 ```sql
-SELECT r.route_id, COUNT(*) AS bookings, SUM(b.fare) AS revenue
-FROM bookings b
-JOIN flights f ON f.flight_id = b.flight_id
-JOIN routes  r ON r.route_id  = f.route_id
-WHERE b.status = 'confirmed'
-  AND substr(b.booking_date, 1, 7) = '2026-03'
-GROUP BY r.route_id
+SELECT p.product_id, p.name,
+       SUM(oi.quantity)                 AS units,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM orders o
+JOIN order_items oi ON oi.order_id   = o.order_id
+JOIN products    p  ON p.product_id = oi.product_id
+WHERE o.status = 'DELIVERED'
+  AND substr(o.order_date, 1, 7) = '2026-10'
+GROUP BY p.product_id, p.name
 ORDER BY revenue DESC
 LIMIT 10;
 ```
 
-**Step 1 — Measure.** `EXPLAIN QUERY PLAN` shows `SCAN b` — the whole bookings table.
+**Step 1 — Measure.** Put `EXPLAIN QUERY PLAN` in front of the query. The plan starts with `SCAN oi`: SQLite reads **every order line ever sold**, then looks up each line's order to check its status and month. Nothing lets it find October's delivered orders directly.
 
-**Step 2 — Find the non-sargable predicate.** `substr(b.booking_date, 1, 7)` wraps the column. Rewrite as a range:
-
-```sql
-WHERE b.status = 'confirmed'
-  AND b.booking_date >= '2026-03-01' AND b.booking_date < '2026-04-01'
-```
-
-**Step 3 — Index for equality + range, covering the join and aggregate columns:**
+**Step 2 — Find the non-sargable predicate.** `substr(o.order_date, 1, 7)` wraps the column. Rewrite as a range:
 
 ```sql
-CREATE INDEX idx_bookings_report
-  ON bookings(status, booking_date, flight_id, fare);
+-- not runnable: fragment of the WHERE clause above
+WHERE o.status = 'DELIVERED'
+  AND o.order_date >= '2026-10-01' AND o.order_date < '2026-11-01'
 ```
 
-**Step 4 — Make the join side cheap.** `flights.flight_id` is the `INTEGER PRIMARY KEY` (already the rowid B-tree). Good.
+**Step 3 — Index the filter: equality, then range.** `status` is compared with `=`, `order_date` with a range:
 
-**Step 5 — Re-measure.** Plan now shows `SEARCH b USING COVERING INDEX idx_bookings_report (status=? AND booking_date>? AND booking_date<?)`.
+```sql
+CREATE INDEX IF NOT EXISTS idx_orders_status_date ON orders(status, order_date);
+```
+
+In SQLite, `order_id` is the rowid and sits in every index, so this index also covers the join column.
+
+**Step 4 — Index the foreign key.** For each matching order, the database must find its lines. `order_items.order_id` is a foreign key, and foreign keys are **not** indexed automatically. Index it, and add the columns the report reads so the index covers them:
+
+```sql
+CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id, product_id, quantity, unit_price);
+```
+
+**Step 5 — Check the last join.** `products.product_id` is the `INTEGER PRIMARY KEY` (the rowid B-tree). Nothing to do.
+
+**Step 6 — Re-measure.** All in one block for the playground:
+
+```sql
+CREATE INDEX IF NOT EXISTS idx_orders_status_date ON orders(status, order_date);
+CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id, product_id, quantity, unit_price);
+
+EXPLAIN QUERY PLAN
+SELECT p.product_id, p.name,
+       SUM(oi.quantity)                 AS units,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM orders o
+JOIN order_items oi ON oi.order_id   = o.order_id
+JOIN products    p  ON p.product_id = oi.product_id
+WHERE o.status = 'DELIVERED'
+  AND o.order_date >= '2026-10-01' AND o.order_date < '2026-11-01'
+GROUP BY p.product_id, p.name
+ORDER BY revenue DESC
+LIMIT 10;
+```
+
+The plan now reads `SEARCH o USING COVERING INDEX idx_orders_status_date (status=? AND order_date>? AND order_date<?)`, then `SEARCH oi USING COVERING INDEX idx_order_items_order (order_id=?)`. The two `USE TEMP B-TREE` lines for `GROUP BY` and `ORDER BY` remain, and that's fine: they now sort a handful of October rows, not the whole table. (Remove `EXPLAIN QUERY PLAN` to see the report: the Compact Soundbar leads October with ₹20,997.)
 
 ```mermaid
 flowchart LR
@@ -403,118 +453,129 @@ All of these run in the SQL Playground at the top of this page. Try each one bef
 
 ### 🟢 Low — Build the reflexes
 
-**L1.** Run `EXPLAIN QUERY PLAN SELECT * FROM flights WHERE flight_number = 'AI101';`. What access method do you see? Now add an index and re-run.
+**L1.** Run `EXPLAIN QUERY PLAN SELECT * FROM orders WHERE coupon_code = 'DIWALI10';`. What access method do you see? Now add an index and re-run.
 
 <details>
 <summary>Show answer</summary>
 
-Before: `SCAN flights` (full scan). Then:
+Before: `SCAN orders` (full scan). Then:
 
 ```sql
-CREATE INDEX idx_flights_number ON flights(flight_number);
-EXPLAIN QUERY PLAN SELECT * FROM flights WHERE flight_number = 'AI101';
+CREATE INDEX IF NOT EXISTS idx_orders_coupon ON orders(coupon_code);
+EXPLAIN QUERY PLAN SELECT * FROM orders WHERE coupon_code = 'DIWALI10';
 ```
 
-After: `SEARCH flights USING INDEX idx_flights_number (flight_number=?)`. If flight numbers are unique per day in your model, a `UNIQUE` index on `(flight_number, departure_time)` would be even better — it enforces a business rule too.
+After: `SEARCH orders USING INDEX idx_orders_coupon (coupon_code=?)`. Better still: 95 of the 117 orders have no coupon, so a partial index `ON orders(coupon_code) WHERE coupon_code IS NOT NULL` stores only the 22 orders that used one. SQLite and PostgreSQL both use it for `coupon_code = 'DIWALI10'`, because an equality match implies `IS NOT NULL`.
 
 </details>
 
-**L2.** Which of these can use an index on `passengers(email)`? (a) `email = 'x@y.com'` (b) `email LIKE 'ravi%'` (c) `email LIKE '%gmail.com'` (d) `LOWER(email) = 'x@y.com'`
+**L2.** Which of these can use an index on `customers(email)`? (a) `email = 'aarav.mehta@example.com'` (b) `email LIKE 'aarav%'` (c) `email LIKE '%example.com'` (d) `LOWER(email) = 'aarav.mehta@example.com'`
 
 <details>
 <summary>Show answer</summary>
 
-(a) ✅ equality. (b) ✅ prefix match can seek in a B-tree (in SQLite, only when the column's collation matches `LIKE`'s case rules, or use `GLOB 'ravi*'`; in PostgreSQL with non-C collation you need a `text_pattern_ops` index). (c) ❌ leading wildcard. (d) ❌ function on column — needs an expression index on `LOWER(email)`.
+(a) ✅ equality. (b) ✅ in principle: a prefix match can seek in a B-tree. In SQLite, only when the index's collation matches `LIKE`'s case rules: `LIKE` is case-insensitive, the index is case-sensitive, so the playground falls back to a scan. `GLOB 'aarav*'` is case-sensitive and seeks. In PostgreSQL with a non-C collation you need a `text_pattern_ops` index. (c) ❌ leading wildcard. (d) ❌ function on column — needs an expression index on `LOWER(email)`.
+
+`email` is declared `UNIQUE`, so the index already exists. Compare the two plans:
+
+```sql
+EXPLAIN QUERY PLAN SELECT * FROM customers WHERE email LIKE 'aarav%';   -- SCAN customers
+```
+
+```sql
+EXPLAIN QUERY PLAN SELECT * FROM customers WHERE email GLOB 'aarav*';   -- SEARCH ... (email>? AND email<?)
+```
 
 </details>
 
-**L3.** Why doesn't `passengers.passenger_id` need an index to be created manually?
+**L3.** `EXPLAIN QUERY PLAN SELECT * FROM products WHERE sku = 'HEADPHONE-NC-01';` already shows an index, though nobody created one. Why? And why does `customers.customer_id` never need an index?
 
 <details>
 <summary>Show answer</summary>
 
-It's declared `INTEGER PRIMARY KEY`, which in SQLite is the rowid — the table itself is a B-tree keyed on it. In every major database, primary keys (and `UNIQUE` constraints) get an index automatically. Foreign keys do **not** (except MySQL InnoDB).
+`sku` is declared `UNIQUE`, and a database enforces uniqueness with an index, so SQLite created `sqlite_autoindex_products_1` automatically. `customer_id` is declared `INTEGER PRIMARY KEY`, which in SQLite is the rowid: the table itself is a B-tree keyed on it (`SEARCH customers USING INTEGER PRIMARY KEY`). In every major database, primary keys and `UNIQUE` constraints get an index automatically. Foreign keys do **not** (except in MySQL InnoDB): `order_items.order_id` had no index until section 10.
 
 </details>
 
 ### 🟡 Medium — Design decisions
 
-**M1.** The app runs this constantly. Design **one** index that makes it seek *and* avoid a sort step:
+**M1.** The product page shows a product's 5-star reviews, newest first. Design **one** index that makes this seek *and* avoid a sort step:
 
 ```sql
-SELECT booking_id, seat FROM bookings
-WHERE flight_id = 5 AND class = 'business'
-ORDER BY seat;
+SELECT review_id, reviewed_on FROM reviews
+WHERE product_id = 2 AND rating = 5
+ORDER BY reviewed_on DESC;
 ```
 
 <details>
 <summary>Show answer</summary>
 
-Equality columns first, then the sort column, then extra selected columns to cover:
+Equality columns first, then the sort column; the selected columns are then all in the index:
 
 ```sql
-CREATE INDEX idx_flight_class_seat ON bookings(flight_id, class, seat, booking_id);
+CREATE INDEX IF NOT EXISTS idx_reviews_product_rating_date ON reviews(product_id, rating, reviewed_on);
 EXPLAIN QUERY PLAN
-SELECT booking_id, seat FROM bookings
-WHERE flight_id = 5 AND class = 'business' ORDER BY seat;
+SELECT review_id, reviewed_on FROM reviews
+WHERE product_id = 2 AND rating = 5
+ORDER BY reviewed_on DESC;
 ```
 
-Expected: `SEARCH bookings USING COVERING INDEX idx_flight_class_seat (flight_id=? AND class=?)` and **no** `USE TEMP B-TREE FOR ORDER BY`. (In SQLite `booking_id` is the rowid and already present in every index, so it's covered even without listing it.)
+Before: `SCAN reviews` plus `USE TEMP B-TREE FOR ORDER BY`. After: `SEARCH reviews USING COVERING INDEX idx_reviews_product_rating_date (product_id=? AND rating=?)` and **no** temp B-tree. (`review_id` is the rowid, already present in every SQLite index, so it's covered without listing it.)
 
 </details>
 
 **M2.** Rewrite this to be sargable and add a suitable index:
 
 ```sql
-SELECT * FROM flights WHERE substr(departure_time, 1, 10) = '2026-03-15';
+SELECT * FROM orders WHERE substr(order_date, 1, 10) = '2026-11-07';
 ```
 
 <details>
 <summary>Show answer</summary>
 
 ```sql
-CREATE INDEX idx_flights_departure ON flights(departure_time);
+CREATE INDEX IF NOT EXISTS idx_orders_date ON orders(order_date);
 
-SELECT * FROM flights
-WHERE departure_time >= '2026-03-15' AND departure_time < '2026-03-16';
+SELECT * FROM orders
+WHERE order_date >= '2026-11-07' AND order_date < '2026-11-08';
 ```
 
-The range compares the raw column, so the B-tree can seek to the first matching key and walk the linked leaves. This works because ISO-8601 strings sort chronologically.
+Both versions return the 22 sale-night orders, but only the range compares the raw column, so the B-tree can seek to the first matching key and walk the linked leaves (`SEARCH orders USING INDEX ... (order_date>? AND order_date<?)`). This works because ISO-8601 strings sort chronologically. `date(order_date) = '2026-11-07'` would scan, just like `substr`.
 
 </details>
 
-**M3.** You have indexes `(passenger_id)` and `(passenger_id, booking_date)`. Is one redundant?
+**M3.** You have indexes `(customer_id)` and `(customer_id, order_date)`. Is one redundant?
 
 <details>
 <summary>Show answer</summary>
 
-Yes — `(passenger_id)` is a leftmost prefix of `(passenger_id, booking_date)`, so the composite serves every query the single-column one does (slightly larger to scan, but negligible). Drop `(passenger_id)` to save write cost. Exception: if the single-column index is `UNIQUE` it enforces a constraint and must stay.
+Yes — `(customer_id)` is a leftmost prefix of `(customer_id, order_date)`, so the composite serves every query the single-column one does (slightly larger to scan, but negligible). Drop `(customer_id)` to save write cost. Exception: if the single-column index is `UNIQUE` it enforces a constraint and must stay. If you worked through this page in the playground, `idx_orders_customer` from section 3 is now redundant too: `idx_good` and `idx_cover` both start with `customer_id`.
 
 </details>
 
 ### 🔴 High — Think like a senior
 
-**H1.** A `bookings` table (400M rows, PostgreSQL) needs a new index on `(flight_id, status)`. Traffic is 3K inserts/sec, 24x7. Write the migration plan.
+**H1.** ShopNorth's `orders` table (PostgreSQL) has grown to 400M rows and needs a new index on `(customer_id, status)`. Orders arrive 24x7, peaking at 150 orders/s on sale nights. Write the migration plan.
 
 <details>
 <summary>Show answer</summary>
 
 1. Verify the need with `EXPLAIN (ANALYZE, BUFFERS)` against a production-sized replica.
-2. Migration using `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_bookings_flight_status ON bookings(flight_id, status);` in its own Flyway migration with transactions disabled (`executeInTransaction=false` in the migration's `.conf`).
-3. Run off-peak; watch replication lag, IO, and `pg_stat_progress_create_index`.
+2. Migration using `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_customer_status ON orders(customer_id, status);` in its own Flyway migration with transactions disabled (`executeInTransaction=false` in the migration's `.conf`).
+3. Run off-peak, and never in the days before a sale; watch replication lag, IO, and `pg_stat_progress_create_index`.
 4. If it fails midway it leaves an `INVALID` index — detect via `pg_index.indisvalid = false`, `DROP INDEX CONCURRENTLY`, retry.
-5. After deploy: confirm usage via `pg_stat_user_indexes.idx_scan` and p99 latency; remove any index it makes redundant.
+5. After deploy: confirm usage via `pg_stat_user_indexes.idx_scan` and p99 latency; remove any index it makes redundant (an existing `(customer_id)` index, for example).
 
 </details>
 
-**H2.** A `LIKE '%term%'` search on `passengers.last_name` over 50M rows must return in < 100 ms. B-trees can't help. What are your options and trade-offs?
+**H2.** The search box runs `WHERE name LIKE '%term%'` over 5M products and must return in < 100 ms. B-trees can't help. What are your options and trade-offs?
 
 <details>
 <summary>Show answer</summary>
 
-- **PostgreSQL `pg_trgm` + GIN index** (`CREATE INDEX ... USING GIN (last_name gin_trgm_ops)`): supports `LIKE '%x%'` and `ILIKE`, stays in the DB, transactional. Cost: large index, slower writes. Good first choice.
-- **Full-text search** (`tsvector` + GIN): word-based, not substrings; good for stemming/ranking prose, not surnames.
-- **Elasticsearch/OpenSearch**: best relevance, fuzziness, typo tolerance; cost is another system to run and eventual consistency (sync via CDC/Kafka).
+- **PostgreSQL `pg_trgm` + GIN index** (`CREATE INDEX ... USING GIN (name gin_trgm_ops)`): supports `LIKE '%x%'` and `ILIKE`, stays in the DB, transactional. Cost: large index, slower writes. Good first choice.
+- **Full-text search** (`tsvector` + GIN): matches words, not substrings, with stemming and ranking. A good fit for product names and descriptions ("kettles" finds "Electric Kettle").
+- **Elasticsearch/OpenSearch**: best relevance, fuzziness, typo tolerance, and facets (brand, price band), which is why most shops end up here; the cost is another system to run and eventual consistency (sync via CDC/Kafka).
 - **Product change**: prefix search only (`LIKE 'term%'`) works with a normal B-tree — often the cheapest "optimization" is asking whether infix search is truly needed.
 
 </details>
@@ -532,6 +593,7 @@ docker run -d --name pg-idx -e POSTGRES_PASSWORD=pass -p 5432:5432 postgres:16
 ```
 
 ```sql
+-- postgres
 CREATE TABLE orders (
   id          BIGSERIAL PRIMARY KEY,
   customer_id BIGINT NOT NULL,
@@ -542,7 +604,7 @@ CREATE TABLE orders (
 
 INSERT INTO orders (customer_id, status, created_at, amount)
 SELECT (random() * 100000)::bigint,
-       (ARRAY['NEW','PAID','SHIPPED','CANCELLED'])[1 + (random()*3)::int],
+       (ARRAY['PENDING_PAYMENT','PAID','SHIPPED','DELIVERED','CANCELLED'])[1 + floor(random() * 5)::int],
        now() - (random() * interval '365 days'),
        round((random() * 5000)::numeric, 2)
 FROM generate_series(1, 5000000);
@@ -620,7 +682,8 @@ A covering index contains every column a query needs — filter, sort, and selec
 | Covering index | All needed columns in index → no table visit |
 | Clustered | Table rows stored in index order; one per table; InnoDB PK |
 | Sargable | Never wrap the indexed column in a function or cast |
-| Partial index | Index only the rows you query (`WHERE status='pending'`) |
+| Partial index | Index only the rows you query (`WHERE status = 'PENDING_PAYMENT'`) |
+| Foreign keys | Not indexed automatically (except InnoDB): index the ones you join on |
 | Cost | Every index slows writes; drop unused ones |
 | Prod DDL | `CREATE INDEX CONCURRENTLY` (PG), `LOCK=NONE` (MySQL) |
 

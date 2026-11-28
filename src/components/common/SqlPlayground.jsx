@@ -15,322 +15,441 @@ import { FONT_MONO } from '../../theme/theme';
 // ── Sample queries shown in the quick-pick dropdown ──────────────────────────
 const SAMPLE_QUERIES = [
   { label: '— Quick queries —', sql: '' },
-  { label: 'All airlines', sql: 'SELECT * FROM airlines ORDER BY name;' },
-  { label: 'All airports (India)', sql: "SELECT iata_code, name, city FROM airports WHERE country = 'India' ORDER BY city;" },
-  { label: 'All flights', sql: 'SELECT flight_number, status, aircraft, seats_booked, seats_total FROM flights ORDER BY departure_time LIMIT 20;' },
-  { label: 'Passengers (gold/platinum)', sql: "SELECT first_name || ' ' || last_name AS name, tier, total_miles FROM passengers WHERE tier IN ('gold','platinum') ORDER BY total_miles DESC;" },
-  { label: 'Bookings with fare', sql: 'SELECT booking_id, class, fare, status FROM bookings ORDER BY fare DESC LIMIT 15;' },
-  { label: 'Flights + route info (JOIN)', sql: `SELECT f.flight_number, al.code AS airline,
-       a1.iata_code AS origin, a2.iata_code AS dest,
-       f.status, f.seats_booked, f.seats_total
-FROM flights f
-JOIN routes r  ON f.route_id = r.route_id
-JOIN airlines al ON r.airline_id = al.airline_id
-JOIN airports a1 ON r.origin_id = a1.airport_id
-JOIN airports a2 ON r.dest_id = a2.airport_id
-ORDER BY f.departure_time LIMIT 15;` },
-  { label: 'Revenue by airline (GROUP BY)', sql: `SELECT al.name AS airline, al.code,
-       COUNT(b.booking_id) AS total_bookings,
-       ROUND(SUM(b.fare), 2) AS total_revenue,
-       ROUND(AVG(b.fare), 2) AS avg_fare
-FROM bookings b
-JOIN flights f  ON b.flight_id = f.flight_id
-JOIN routes r   ON f.route_id = r.route_id
-JOIN airlines al ON r.airline_id = al.airline_id
-WHERE b.status = 'confirmed'
-GROUP BY al.airline_id, al.name, al.code
-ORDER BY total_revenue DESC;` },
-  { label: 'Passenger booking count (subquery)', sql: `SELECT p.first_name || ' ' || p.last_name AS passenger,
-       p.tier,
-       (SELECT COUNT(*) FROM bookings b WHERE b.passenger_id = p.passenger_id) AS total_bookings,
-       (SELECT COALESCE(SUM(fare),0) FROM bookings b WHERE b.passenger_id = p.passenger_id AND b.status='confirmed') AS total_spent
-FROM passengers p
+  { label: 'All products', sql: 'SELECT sku, name, price, mrp FROM products ORDER BY price DESC;' },
+  { label: 'Customers in Mumbai', sql: "SELECT first_name || ' ' || last_name AS customer, tier, loyalty_points FROM customers WHERE city = 'Mumbai' ORDER BY loyalty_points DESC;" },
+  { label: 'Latest orders', sql: 'SELECT order_id, order_date, status, payment_method, total_amount FROM orders ORDER BY order_date DESC LIMIT 20;' },
+  { label: 'Gold & platinum customers', sql: "SELECT first_name || ' ' || last_name AS customer, city, tier, loyalty_points FROM customers WHERE tier IN ('gold','platinum') ORDER BY loyalty_points DESC;" },
+  { label: 'Stock available to sell', sql: `SELECT p.sku, p.name, s.on_hand, s.reserved,
+       s.on_hand - s.reserved AS available
+FROM stock s
+JOIN products p ON p.product_id = s.product_id
+ORDER BY available;` },
+  { label: 'Order lines with customer and product (JOIN)', sql: `SELECT o.order_id, o.order_date, c.first_name AS customer,
+       p.name AS product, i.quantity, i.unit_price
+FROM orders o
+JOIN customers c   ON c.customer_id = o.customer_id
+JOIN order_items i ON i.order_id = o.order_id
+JOIN products p    ON p.product_id = i.product_id
+ORDER BY o.order_date DESC LIMIT 15;` },
+  { label: 'Revenue by category (GROUP BY)', sql: `SELECT cat.name AS category,
+       COUNT(DISTINCT o.order_id) AS orders,
+       ROUND(SUM(i.quantity * i.unit_price), 2) AS revenue
+FROM order_items i
+JOIN orders o       ON o.order_id = i.order_id
+JOIN products p     ON p.product_id = i.product_id
+JOIN categories cat ON cat.category_id = p.category_id
+WHERE o.status NOT IN ('CANCELLED', 'REFUNDED')
+GROUP BY cat.category_id, cat.name
+ORDER BY revenue DESC;` },
+  { label: 'Customer spend (subqueries)', sql: `SELECT c.first_name || ' ' || c.last_name AS customer, c.tier,
+       (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.customer_id) AS orders,
+       (SELECT COALESCE(SUM(o.total_amount), 0) FROM orders o
+         WHERE o.customer_id = c.customer_id AND o.status <> 'CANCELLED') AS total_spent
+FROM customers c
 ORDER BY total_spent DESC LIMIT 10;` },
-  { label: 'Revenue rank by route (Window)', sql: `SELECT al.code || f.flight_number AS flight,
-       a1.iata_code || '→' || a2.iata_code AS route,
-       COUNT(b.booking_id) AS bookings,
-       ROUND(SUM(b.fare), 0) AS revenue,
-       RANK() OVER (ORDER BY SUM(b.fare) DESC) AS revenue_rank
-FROM bookings b
-JOIN flights f  ON b.flight_id = f.flight_id
-JOIN routes r   ON f.route_id = r.route_id
-JOIN airlines al ON r.airline_id = al.airline_id
-JOIN airports a1 ON r.origin_id = a1.airport_id
-JOIN airports a2 ON r.dest_id = a2.airport_id
-WHERE b.status = 'confirmed'
-GROUP BY f.flight_id, al.code, f.flight_number, a1.iata_code, a2.iata_code
-ORDER BY revenue DESC LIMIT 12;` },
-  { label: 'Load factor per flight', sql: `SELECT f.flight_number,
-       a1.iata_code || '→' || a2.iata_code AS route,
-       f.seats_booked, f.seats_total,
-       ROUND(CAST(f.seats_booked AS REAL) / f.seats_total * 100, 1) AS load_factor_pct
-FROM flights f
-JOIN routes r  ON f.route_id = r.route_id
-JOIN airports a1 ON r.origin_id = a1.airport_id
-JOIN airports a2 ON r.dest_id = a2.airport_id
-WHERE f.status != 'cancelled'
-ORDER BY load_factor_pct DESC;` },
+  { label: 'Best sellers per category (Window)', sql: `WITH product_revenue AS (
+  SELECT p.product_id, p.category_id, p.name, SUM(i.quantity * i.unit_price) AS revenue
+  FROM order_items i
+  JOIN products p ON p.product_id = i.product_id
+  GROUP BY p.product_id, p.category_id, p.name
+)
+SELECT cat.name AS category, pr.name AS product, pr.revenue,
+       RANK() OVER (PARTITION BY pr.category_id ORDER BY pr.revenue DESC) AS rank_in_category
+FROM product_revenue pr
+JOIN categories cat ON cat.category_id = pr.category_id
+ORDER BY category, rank_in_category;` },
+  { label: 'Daily revenue + running total (Window)', sql: `SELECT date(order_date) AS day,
+       ROUND(SUM(total_amount), 2) AS revenue,
+       ROUND(SUM(SUM(total_amount)) OVER (ORDER BY date(order_date)), 2) AS running_total
+FROM orders
+WHERE status <> 'CANCELLED'
+GROUP BY date(order_date)
+ORDER BY day;` },
+  { label: 'Category tree (recursive CTE)', sql: `WITH RECURSIVE tree (category_id, name, depth, path) AS (
+  SELECT category_id, name, 0, name FROM categories WHERE parent_id IS NULL
+  UNION ALL
+  SELECT c.category_id, c.name, t.depth + 1, t.path || ' > ' || c.name
+  FROM categories c
+  JOIN tree t ON c.parent_id = t.category_id
+)
+SELECT depth, path FROM tree ORDER BY path;` },
 ];
 
 // ── Database schema and seed data (SQLite compatible) ─────────────────────────
 export const INIT_SQL = `
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE airlines (
-  airline_id INTEGER PRIMARY KEY,
-  code       TEXT NOT NULL,
-  name       TEXT NOT NULL,
-  country    TEXT,
-  founded    INTEGER,
-  fleet_size INTEGER,
-  hub        TEXT
+-- ShopNorth practice database: a small copy of the store from the ShopNorth Journey.
+-- Prices are in rupees (the production schema in Chapter 4 stores paise as integers).
+
+CREATE TABLE categories (
+  category_id INTEGER PRIMARY KEY,
+  name        TEXT NOT NULL,
+  parent_id   INTEGER REFERENCES categories(category_id)   -- NULL for a top-level category
 );
 
-CREATE TABLE airports (
-  airport_id INTEGER PRIMARY KEY,
-  iata_code  TEXT UNIQUE NOT NULL,
-  name       TEXT NOT NULL,
-  city       TEXT NOT NULL,
-  country    TEXT NOT NULL,
-  timezone   TEXT
+CREATE TABLE brands (
+  brand_id INTEGER PRIMARY KEY,
+  name     TEXT NOT NULL UNIQUE,
+  country  TEXT,
+  founded  INTEGER
 );
 
-CREATE TABLE routes (
-  route_id    INTEGER PRIMARY KEY,
-  airline_id  INTEGER REFERENCES airlines(airline_id),
-  origin_id   INTEGER REFERENCES airports(airport_id),
-  dest_id     INTEGER REFERENCES airports(airport_id),
-  distance_km INTEGER
+CREATE TABLE products (
+  product_id  INTEGER PRIMARY KEY,
+  sku         TEXT NOT NULL UNIQUE,
+  name        TEXT NOT NULL,
+  category_id INTEGER NOT NULL REFERENCES categories(category_id),
+  brand_id    INTEGER NOT NULL REFERENCES brands(brand_id),
+  price       INTEGER NOT NULL,    -- current selling price (whole rupees)
+  mrp         INTEGER NOT NULL,    -- maximum retail price (list price)
+  launched_on TEXT                 -- NULL when the launch date wasn't recorded
 );
 
-CREATE TABLE flights (
-  flight_id      INTEGER PRIMARY KEY,
-  route_id       INTEGER REFERENCES routes(route_id),
-  flight_number  TEXT NOT NULL,
-  departure_time TEXT,
-  arrival_time   TEXT,
-  status         TEXT DEFAULT 'scheduled',
-  aircraft       TEXT,
-  seats_total    INTEGER,
-  seats_booked   INTEGER DEFAULT 0
+CREATE TABLE stock (
+  product_id INTEGER PRIMARY KEY REFERENCES products(product_id),
+  on_hand    INTEGER NOT NULL,
+  reserved   INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE TABLE passengers (
-  passenger_id INTEGER PRIMARY KEY,
-  first_name   TEXT NOT NULL,
-  last_name    TEXT NOT NULL,
-  email        TEXT UNIQUE NOT NULL,
-  nationality  TEXT,
-  tier         TEXT DEFAULT 'bronze',
-  total_miles  INTEGER DEFAULT 0,
-  joined_date  TEXT
+CREATE TABLE customers (
+  customer_id    INTEGER PRIMARY KEY,
+  first_name     TEXT NOT NULL,
+  last_name      TEXT NOT NULL,
+  email          TEXT NOT NULL UNIQUE,
+  city           TEXT,             -- NULL when not provided
+  tier           TEXT NOT NULL DEFAULT 'bronze',   -- bronze, silver, gold, platinum
+  loyalty_points INTEGER NOT NULL DEFAULT 0,
+  joined_on      TEXT NOT NULL,
+  referred_by    INTEGER REFERENCES customers(customer_id)   -- NULL when not referred
 );
 
-CREATE TABLE bookings (
-  booking_id   INTEGER PRIMARY KEY,
-  passenger_id INTEGER REFERENCES passengers(passenger_id),
-  flight_id    INTEGER REFERENCES flights(flight_id),
-  booking_date TEXT,
-  seat         TEXT,
-  class        TEXT DEFAULT 'economy',
-  fare         REAL NOT NULL,
-  status       TEXT DEFAULT 'confirmed',
-  checked_in   INTEGER DEFAULT 0
+CREATE TABLE orders (
+  order_id       INTEGER PRIMARY KEY,
+  customer_id    INTEGER NOT NULL REFERENCES customers(customer_id),
+  order_date     TEXT NOT NULL,    -- 'YYYY-MM-DD HH:MM'
+  status         TEXT NOT NULL,    -- PENDING_PAYMENT, PAID, SHIPPED, DELIVERED, CANCELLED, REFUNDED (Chapter 3 states)
+  payment_method TEXT NOT NULL,    -- UPI, CARD, NETBANKING, COD
+  coupon_code    TEXT,             -- NULL when no coupon was used
+  discount       REAL NOT NULL DEFAULT 0,
+  total_amount   REAL NOT NULL     -- sum of the items minus the discount
 );
 
--- ── AIRLINES ─────────────────────────────────────────────────────────────────
-INSERT INTO airlines VALUES
-  (1,'AI','Air India','India',1932,128,'DEL'),
-  (2,'6E','IndiGo','India',2006,330,'DEL'),
-  (3,'UK','Vistara','India',2015,53,'DEL'),
-  (4,'EK','Emirates','UAE',1985,261,'DXB'),
-  (5,'BA','British Airways','UK',1974,281,'LHR');
+CREATE TABLE order_items (
+  order_item_id INTEGER PRIMARY KEY,
+  order_id      INTEGER NOT NULL REFERENCES orders(order_id),
+  product_id    INTEGER NOT NULL REFERENCES products(product_id),
+  quantity      INTEGER NOT NULL,
+  unit_price    INTEGER NOT NULL   -- the price paid, which can differ from today's price
+);
 
--- ── AIRPORTS ─────────────────────────────────────────────────────────────────
-INSERT INTO airports VALUES
-  (1,'DEL','Indira Gandhi International','Delhi','India','Asia/Kolkata'),
-  (2,'BOM','Chhatrapati Shivaji Maharaj International','Mumbai','India','Asia/Kolkata'),
-  (3,'BLR','Kempegowda International','Bangalore','India','Asia/Kolkata'),
-  (4,'HYD','Rajiv Gandhi International','Hyderabad','India','Asia/Kolkata'),
-  (5,'MAA','Chennai International','Chennai','India','Asia/Kolkata'),
-  (6,'CCU','Netaji Subhas Chandra Bose International','Kolkata','India','Asia/Kolkata'),
-  (7,'DXB','Dubai International','Dubai','UAE','Asia/Dubai'),
-  (8,'LHR','Heathrow Airport','London','UK','Europe/London'),
-  (9,'JFK','John F Kennedy International','New York','USA','America/New_York'),
-  (10,'SIN','Singapore Changi Airport','Singapore','Singapore','Asia/Singapore');
+CREATE TABLE reviews (
+  review_id   INTEGER PRIMARY KEY,
+  product_id  INTEGER NOT NULL REFERENCES products(product_id),
+  customer_id INTEGER NOT NULL REFERENCES customers(customer_id),
+  rating      INTEGER NOT NULL,    -- 1 to 5
+  reviewed_on TEXT NOT NULL
+);
 
--- ── ROUTES ───────────────────────────────────────────────────────────────────
-INSERT INTO routes VALUES
-  (1, 1,1,2,1148), (2, 1,1,3,1740), (3, 1,1,4,1255), (4, 1,1,5,1760),
-  (5, 1,1,6,1305), (6, 1,1,7,2207), (7, 1,1,8,6718),
-  (8, 2,1,2,1148), (9, 2,1,3,1740),(10, 2,2,3,844),
-  (11,2,2,4,711), (12,2,1,4,1255),(13,2,1,10,4150),
-  (14,3,1,2,1148),(15,3,1,3,1740),(16,3,1,4,1255),
-  (17,4,7,1,2207),(18,4,7,2,1932),(19,4,7,3,2073),
-  (20,5,8,1,6718),(21,5,8,2,7180);
+-- ── CATEGORIES ───────────────────────────────────────────────────────────────
+INSERT INTO categories VALUES
+  (1,'Electronics',NULL), (2,'Audio',1), (3,'Headphones',2), (4,'Speakers',2),
+  (5,'Wearables',1), (6,'Computer Accessories',1), (7,'Smart Home',1), (8,'Home & Kitchen',NULL),
+  (9,'Kitchen Appliances',8), (10,'Cookware',8), (11,'Home Decor',8), (12,'Lighting',11);
 
--- ── FLIGHTS ──────────────────────────────────────────────────────────────────
-INSERT INTO flights VALUES
-  (1, 1,'AI101','2025-06-01 06:00','2025-06-01 07:55','departed','A320',168,162),
-  (2, 1,'AI103','2025-06-01 11:30','2025-06-01 13:25','scheduled','A321',180,145),
-  (3, 1,'AI105','2025-06-01 17:00','2025-06-01 18:55','scheduled','B737',160,98),
-  (4, 2,'AI201','2025-06-01 07:15','2025-06-01 09:30','arrived','A320',168,168),
-  (5, 2,'AI203','2025-06-01 14:00','2025-06-01 16:15','delayed','A321',180,172),
-  (6, 3,'AI301','2025-06-01 08:00','2025-06-01 10:05','scheduled','B737',160,132),
-  (7, 4,'AI401','2025-06-01 09:30','2025-06-01 11:45','scheduled','A320',168,88),
-  (8, 5,'AI501','2025-06-01 06:45','2025-06-01 09:00','arrived','B737',160,155),
-  (9, 6,'AI601','2025-06-01 10:00','2025-06-01 12:30','scheduled','A321',180,67),
-  (10,7,'AI021','2025-06-01 14:00','2025-06-01 18:30','scheduled','B787',296,241),
-  (11,8,'6E201','2025-06-01 06:30','2025-06-01 08:25','arrived','A320',180,180),
-  (12,8,'6E203','2025-06-01 12:00','2025-06-01 13:55','scheduled','A320',180,167),
-  (13,8,'6E205','2025-06-01 19:00','2025-06-01 20:55','scheduled','A321',186,142),
-  (14,9,'6E401','2025-06-01 07:00','2025-06-01 09:15','departed','A320',180,175),
-  (15,10,'6E501','2025-06-01 09:00','2025-06-01 10:25','scheduled','A320',180,89),
-  (16,11,'6E601','2025-06-01 11:00','2025-06-01 12:15','cancelled','A320',180,0),
-  (17,12,'6E701','2025-06-01 15:00','2025-06-01 17:05','scheduled','A321',186,178),
-  (18,13,'6E081','2025-06-01 23:00','2025-06-02 10:30','scheduled','A321',186,154),
-  (19,14,'UK101','2025-06-01 07:30','2025-06-01 09:25','scheduled','A320',158,121),
-  (20,15,'UK201','2025-06-01 13:00','2025-06-01 15:15','delayed','A321',165,160),
-  (21,16,'UK301','2025-06-01 18:00','2025-06-01 20:05','scheduled','A320',158,43),
-  (22,17,'EK501','2025-06-01 03:35','2025-06-01 08:25','arrived','B777',354,312),
-  (23,17,'EK503','2025-06-01 14:50','2025-06-01 19:40','scheduled','A380',517,498),
-  (24,18,'EK511','2025-06-01 04:10','2025-06-01 08:25','arrived','B777',354,287),
-  (25,19,'EK521','2025-06-01 05:00','2025-06-01 09:25','departed','B777',354,341),
-  (26,20,'BA001','2025-06-01 21:15','2025-06-02 11:00','scheduled','B787',216,189),
-  (27,20,'BA003','2025-06-01 09:30','2025-06-02 23:15','delayed','B777',280,211),
-  (28,21,'BA101','2025-06-01 22:00','2025-06-02 12:30','scheduled','B787',216,143);
+-- ── BRANDS ───────────────────────────────────────────────────────────────────
+INSERT INTO brands VALUES
+  (1,'Northline','India',2019), (2,'Aurora Audio','India',2012),
+  (3,'Pixelcraft','Taiwan',2008), (4,'Voltara','China',2015),
+  (5,'Kaveri Kitchen','India',1996), (6,'Monsoon Home','India',2011),
+  (7,'Saffron Steel','India',1988), (8,'Lumio','Netherlands',2005);
 
--- ── PASSENGERS ───────────────────────────────────────────────────────────────
-INSERT INTO passengers VALUES
-  (1,'Vinayak','Sharma','vinayak@example.com','Indian','platinum',145200,'2018-03-15'),
-  (2,'Priya','Kapoor','priya.k@example.com','Indian','gold',82300,'2019-07-22'),
-  (3,'Rahul','Mehta','rahul.m@example.com','Indian','silver',38500,'2020-01-10'),
-  (4,'Anita','Reddy','anita.r@example.com','Indian','gold',91500,'2017-11-05'),
-  (5,'Kiran','Patel','kiran.p@example.com','Indian','platinum',203400,'2016-06-18'),
-  (6,'James','Wilson','james.w@example.com','British','silver',47200,'2020-08-30'),
-  (7,'Emma','Thompson','emma.t@example.com','British','gold',78900,'2019-02-14'),
-  (8,'Ahmed','Al-Rashid','ahmed.ar@example.com','UAE','platinum',188700,'2017-05-20'),
-  (9,'Fatima','Hassan','fatima.h@example.com','UAE','silver',29300,'2021-03-08'),
-  (10,'David','Chen','david.c@example.com','Singaporean','gold',95600,'2018-09-12'),
-  (11,'Meera','Nair','meera.n@example.com','Indian','bronze',8200,'2022-06-01'),
-  (12,'Arjun','Singh','arjun.s@example.com','Indian','silver',31500,'2021-01-20'),
-  (13,'Sneha','Verma','sneha.v@example.com','Indian','bronze',4100,'2023-02-14'),
-  (14,'Raj','Gupta','raj.g@example.com','Indian','gold',67800,'2019-10-31'),
-  (15,'Aisha','Mohammed','aisha.m@example.com','UAE','silver',42600,'2020-05-17'),
-  (16,'Carlos','Martinez','carlos.m@example.com','Spanish','bronze',9800,'2022-11-09'),
-  (17,'Yuki','Tanaka','yuki.t@example.com','Japanese','gold',88200,'2018-07-25'),
-  (18,'Sarah','Johnson','sarah.j@example.com','American','silver',35700,'2020-12-03'),
-  (19,'Amit','Kumar','amit.k@example.com','Indian','platinum',167300,'2016-04-22'),
-  (20,'Deepa','Iyer','deepa.i@example.com','Indian','gold',73200,'2019-08-15'),
-  (21,'Rohan','Das','rohan.d@example.com','Indian','bronze',6300,'2023-01-07'),
-  (22,'Suresh','Pillai','suresh.p@example.com','Indian','silver',25800,'2021-09-18'),
-  (23,'Nina','Fernandes','nina.f@example.com','Indian','bronze',11200,'2022-04-30'),
-  (24,'Omar','Sheikh','omar.s@example.com','UAE','gold',82100,'2018-12-21'),
-  (25,'Pooja','Joshi','pooja.j@example.com','Indian','silver',44900,'2020-07-11'),
-  (26,'Thomas','Williams','thomas.w@example.com','British','gold',91800,'2018-03-28'),
-  (27,'Lakshmi','Rao','lakshmi.r@example.com','Indian','bronze',7600,'2023-05-02'),
-  (28,'Hassan','Ali','hassan.a@example.com','UAE','silver',38100,'2020-10-14'),
-  (29,'Anjali','Chopra','anjali.c@example.com','Indian','platinum',122400,'2017-08-09'),
-  (30,'Wei','Zhang','wei.z@example.com','Singaporean','silver',51300,'2020-03-26');
+-- ── PRODUCTS ─────────────────────────────────────────────────────────────────
+INSERT INTO products VALUES
+  (1,'HEADPHONE-NC-01','Noise-Cancelling Headphones',3,2,7999,12999,'2025-09-15'),
+  (2,'EARBUDS-TWS-02','Wireless Earbuds',3,2,2499,4999,'2026-01-20'),
+  (3,'HEADPHONE-WIRED-03','Studio Wired Headphones',3,1,1499,1999,'2024-11-01'),
+  (4,'SPEAKER-BT-01','Bluetooth Speaker',4,2,3499,5999,'2025-06-10'),
+  (5,'SOUNDBAR-02','Compact Soundbar',4,4,6999,10999,'2025-12-05'),
+  (6,'WATCH-SMART-01','Smartwatch',5,4,4999,8999,'2026-03-01'),
+  (7,'BAND-FIT-02','Fitness Band',5,4,1999,3499,NULL),
+  (8,'USB-C-CABLE-2M','USB-C Cable 2 m',6,1,399,699,'2024-05-01'),
+  (9,'MOUSE-WL-01','Wireless Mouse',6,3,899,1499,'2025-02-14'),
+  (10,'KEYBOARD-MECH-01','Mechanical Keyboard',6,3,3999,5999,'2025-08-20'),
+  (11,'MONITOR-27-01','27-inch Monitor',6,3,17999,24999,'2025-10-01'),
+  (12,'POWERBANK-20K','Power Bank 20000 mAh',6,4,1799,2999,'2025-04-11'),
+  (13,'ROUTER-WIFI6','Wi-Fi 6 Router',6,3,4999,7999,NULL),
+  (14,'PLUG-SMART-01','Smart Plug',7,4,899,1499,'2025-07-07'),
+  (15,'VACUUM-ROBOT-01','Robot Vacuum Cleaner',7,4,24999,34999,'2026-06-15'),
+  (16,'MIXER-750W','Mixer Grinder 750 W',9,5,3499,5499,'2023-09-01'),
+  (17,'AIRFRYER-4L','Air Fryer 4 L',9,5,5999,8999,'2025-03-15'),
+  (18,'KETTLE-ELEC-1L5','Electric Kettle 1.5 L',9,1,999,1599,'2024-08-01'),
+  (19,'INDUCTION-2KW','Induction Cooktop',9,5,2499,3999,'2024-10-10'),
+  (20,'PURIFIER-RO-01','RO Water Purifier',9,5,12999,18999,'2025-05-20'),
+  (21,'COOKER-5L','Pressure Cooker 5 L',10,7,1899,2599,'2022-01-15'),
+  (22,'TAWA-NS-28','Non-Stick Tawa 28 cm',10,7,799,1299,'2023-06-01'),
+  (23,'DINNERSET-18','Dinner Set (18 pieces)',10,6,2999,4999,'2024-12-01'),
+  (24,'BEDSHEET-KING','King Bedsheet Set',11,6,1499,2499,'2025-01-10'),
+  (25,'CUSHION-SET-5','Cushion Covers (Set of 5)',11,6,699,1199,'2025-09-01'),
+  (26,'LED-BULB-6PK','LED Bulb 9 W (Pack of 6)',12,8,599,899,'2024-03-01'),
+  (27,'LAMP-DESK-01','LED Desk Lamp',12,8,1299,1999,'2025-11-11'),
+  (28,'FAN-CEILING-01','BLDC Ceiling Fan',12,8,3999,5499,'2026-07-01');
 
--- ── BOOKINGS ─────────────────────────────────────────────────────────────────
-INSERT INTO bookings VALUES
-  (1,  1, 10,'2025-05-01 09:15','3A','business',85000,'confirmed',1),
-  (2,  1, 26,'2025-05-15 14:30','2C','first',145000,'confirmed',0),
-  (3,  2, 22,'2025-05-10 11:00','12B','business',62000,'confirmed',1),
-  (4,  2, 23,'2025-05-20 16:45','15D','business',68000,'confirmed',0),
-  (5,  3, 1, '2025-05-05 08:30','24A','economy',5800,'confirmed',1),
-  (6,  3, 11,'2025-05-18 12:00','18C','economy',4200,'confirmed',0),
-  (7,  4, 5, '2025-05-08 10:15','7B','economy',5200,'confirmed',1),
-  (8,  4, 14,'2025-05-22 09:00','11A','economy',6100,'confirmed',0),
-  (9,  5, 25,'2025-05-03 07:45','6C','business',48000,'confirmed',1),
-  (10, 5, 17,'2025-05-17 15:30','9D','economy',7800,'confirmed',0),
-  (11, 6, 22,'2025-05-12 13:20','21B','economy',38500,'confirmed',1),
-  (12, 6, 24,'2025-05-25 10:00','14A','economy',39000,'confirmed',0),
-  (13, 7, 26,'2025-05-06 11:45','4C','business',112000,'confirmed',1),
-  (14, 7, 27,'2025-05-19 08:30','3B','business',98000,'confirmed',0),
-  (15, 8, 23,'2025-05-14 16:00','22D','economy',52000,'confirmed',1),
-  (16, 8, 18,'2025-05-28 12:30','17A','economy',7200,'confirmed',0),
-  (17, 9, 22,'2025-05-07 09:00','8B','economy',38500,'confirmed',1),
-  (18, 9, 24,'2025-05-21 14:15','13C','economy',39000,'confirmed',0),
-  (19,10, 10,'2025-05-11 10:30','5A','first',198000,'confirmed',1),
-  (20,10, 25,'2025-05-24 11:00','2D','business',88000,'confirmed',0),
-  (21,11, 1, '2025-05-02 07:15','28B','economy',3800,'confirmed',1),
-  (22,11, 11,'2025-05-16 13:00','19A','economy',3500,'confirmed',0),
-  (23,12, 3, '2025-05-09 09:45','22C','economy',4500,'confirmed',1),
-  (24,12, 12,'2025-05-23 15:30','15B','economy',4200,'confirmed',0),
-  (25,13, 5, '2025-05-13 11:15','17D','economy',4100,'confirmed',1),
-  (26,13, 13,'2025-05-27 08:00','24A','economy',3900,'confirmed',0),
-  (27,14, 2, '2025-05-04 10:00','11C','economy',4800,'confirmed',1),
-  (28,14, 19,'2025-05-18 16:45','9B','economy',3700,'confirmed',0),
-  (29,15, 4, '2025-05-08 12:30','14D','economy',5500,'confirmed',1),
-  (30,15, 20,'2025-05-22 09:15','21A','economy',5100,'confirmed',0),
-  (31,16, 6, '2025-05-06 08:00','18B','business',34000,'confirmed',1),
-  (32,16, 17,'2025-05-20 14:00','7C','economy',6800,'confirmed',0),
-  (33,17, 8, '2025-05-10 11:30','4A','economy',48000,'confirmed',1),
-  (34,17, 24,'2025-05-24 10:45','16D','economy',45000,'confirmed',0),
-  (35,18, 10,'2025-05-14 09:00','2B','business',135000,'confirmed',1),
-  (36,18, 19,'2025-05-28 15:30','5C','business',128000,'confirmed',0),
-  (37,19, 1, '2025-05-03 07:30','25D','economy',5300,'confirmed',1),
-  (38,19, 22,'2025-05-17 12:00','12A','economy',4900,'confirmed',0),
-  (39,20, 3, '2025-05-07 10:15','22B','economy',5700,'confirmed',1),
-  (40,20, 17,'2025-05-21 13:30','18C','economy',5200,'confirmed',0),
-  (41,21, 5, '2025-05-11 08:45','29A','economy',6200,'cancelled',0),
-  (42,21, 13,'2025-05-25 11:00','23D','economy',5900,'confirmed',0),
-  (43,22, 4, '2025-05-05 09:30','8C','economy',38000,'confirmed',1),
-  (44,22, 14,'2025-05-19 14:15','19B','economy',36000,'confirmed',0),
-  (45,23, 8, '2025-05-09 12:00','3A','business',75000,'confirmed',1),
-  (46,23, 24,'2025-05-23 10:30','2D','business',72000,'confirmed',0),
-  (47,24, 10,'2025-05-13 07:45','5B','economy',39000,'confirmed',1),
-  (48,24, 24,'2025-05-27 13:00','14C','economy',37500,'confirmed',0),
-  (49,25, 2, '2025-05-04 11:15','7A','economy',35000,'confirmed',1),
-  (50,25, 15,'2025-05-18 15:00','21B','economy',32000,'confirmed',0),
-  (51,26, 1, '2025-05-08 09:00','4D','business',89000,'confirmed',1),
-  (52,26, 5, '2025-05-22 12:45','8C','business',92000,'confirmed',0),
-  (53,27, 8, '2025-05-12 10:30','15A','economy',58000,'confirmed',1),
-  (54,27, 19,'2025-05-26 08:15','22D','business',95000,'confirmed',0),
-  (55,28, 4, '2025-05-06 11:00','11B','economy',52000,'confirmed',1),
-  (56,28, 10,'2025-05-20 14:30','6A','business',118000,'confirmed',0),
-  (57, 1, 2, '2025-05-02 08:00','9C','economy',4500,'confirmed',1),
-  (58, 2, 3, '2025-05-16 13:30','24B','economy',4100,'confirmed',0),
-  (59, 3, 4, '2025-05-10 10:00','16A','economy',3900,'confirmed',1),
-  (60, 4, 6, '2025-05-24 09:15','28C','economy',4700,'confirmed',0),
-  (61, 5, 7, '2025-05-14 11:45','20B','economy',6800,'confirmed',1),
-  (62, 6, 9, '2025-05-28 14:00','13D','economy',4300,'confirmed',0),
-  (63, 7, 11,'2025-05-07 08:30','5C','economy',3600,'confirmed',1),
-  (64, 8, 12,'2025-05-21 11:15','17B','economy',4100,'confirmed',0),
-  (65, 9, 14,'2025-05-15 09:45','22A','economy',4800,'confirmed',1),
-  (66,10, 16,'2025-05-29 13:30','9D','economy',5300,'confirmed',0),
-  (67,11, 18,'2025-05-11 10:00','14C','economy',3700,'confirmed',1),
-  (68,12, 20,'2025-05-25 08:45','19A','economy',4200,'confirmed',0),
-  (69,13, 21,'2025-05-09 12:15','26B','economy',3500,'confirmed',1),
-  (70,14, 23,'2025-05-23 15:00','11D','economy',5100,'confirmed',0),
-  (71,15, 25,'2025-05-13 10:30','8A','economy',4600,'confirmed',1),
-  (72,16, 27,'2025-05-27 09:00','23C','economy',6100,'confirmed',0),
-  (73,17, 28,'2025-05-17 11:30','14B','economy',6400,'confirmed',1),
-  (74,18, 18,'2025-05-31 14:45','7D','economy',6700,'confirmed',0),
-  (75,19, 1, '2025-05-21 08:15','4A','economy',3800,'refunded',0),
-  (76,20, 2, '2025-05-05 12:00','18D','economy',4300,'confirmed',1),
-  (77,21, 3, '2025-05-19 15:30','22B','economy',5200,'confirmed',0),
-  (78,22, 4, '2025-05-09 09:15','9C','economy',36500,'confirmed',1),
-  (79,23, 5, '2025-05-23 13:00','2A','economy',38000,'confirmed',0),
-  (80,24, 7, '2025-05-13 11:45','15D','economy',37000,'confirmed',1),
-  (81,25, 9, '2025-05-27 08:30','6B','economy',34500,'confirmed',0),
-  (82,26, 11,'2025-05-17 10:00','21C','business',87000,'confirmed',1),
-  (83,27, 13,'2025-05-01 14:15','3D','economy',59000,'confirmed',0),
-  (84,28, 15,'2025-05-15 09:30','10A','economy',53000,'confirmed',1),
-  (85,29, 17,'2025-05-29 12:00','17C','economy',6900,'confirmed',0),
-  (86,30, 18,'2025-05-12 11:15','24D','economy',5400,'confirmed',1);
+-- ── STOCK ────────────────────────────────────────────────────────────────────
+INSERT INTO stock VALUES
+  (1,120,18), (2,340,12), (3,95,3), (4,150,9), (5,40,2), (6,75,6), (7,210,4),
+  (8,900,25), (9,260,7), (10,60,5), (11,18,3), (12,180,10), (13,45,0), (14,300,8),
+  (15,6,0), (16,110,4), (17,70,9), (18,240,6), (19,85,2), (20,12,1), (21,160,5),
+  (22,0,0), (23,30,1), (24,140,2), (25,400,0), (26,520,12), (27,55,3), (28,25,0);
+
+-- ── CUSTOMERS ────────────────────────────────────────────────────────────────
+INSERT INTO customers VALUES
+  (1,'Aarav','Mehta','aarav.mehta@example.com','Mumbai','gold',4200,'2025-11-02',NULL),
+  (2,'Diya','Iyer','diya.iyer@example.com','Bengaluru','platinum',9800,'2025-08-14',NULL),
+  (3,'Ishaan','Rao','ishaan.rao@example.com','Hyderabad','silver',1500,'2026-01-09',1),
+  (4,'Saanvi','Gupta','saanvi.gupta@example.com','Delhi','gold',5100,'2025-12-20',NULL),
+  (5,'Vihaan','Nair','vihaan.nair@example.com','Kochi','bronze',300,'2026-03-11',1),
+  (6,'Anika','Sharma','anika.sharma@example.com','Pune','silver',2100,'2026-02-02',2),
+  (7,'Reyansh','Das','reyansh.das@example.com','Kolkata','bronze',150,'2026-05-23',NULL),
+  (8,'Myra','Joshi','myra.joshi@example.com','Mumbai','platinum',12500,'2025-07-30',NULL),
+  (9,'Advait','Kulkarni','advait.kulkarni@example.com','Pune','gold',3900,'2025-10-05',8),
+  (10,'Kiara','Banerjee','kiara.banerjee@example.com','Kolkata','silver',1800,'2026-01-27',NULL),
+  (11,'Arnav','Reddy','arnav.reddy@example.com','Hyderabad','bronze',600,'2026-04-18',3),
+  (12,'Navya','Pillai','navya.pillai@example.com','Chennai','gold',4600,'2025-09-09',NULL),
+  (13,'Shaurya','Singh','shaurya.singh@example.com','Jaipur','bronze',220,'2026-06-30',5),
+  (14,'Aadhya','Menon','aadhya.menon@example.com','Bengaluru','silver',2600,'2026-02-25',2),
+  (15,'Krish','Agarwal','krish.agarwal@example.com','Delhi','bronze',250,'2026-07-04',NULL),
+  (16,'Ira','Chatterjee','ira.chatterjee@example.com',NULL,'bronze',90,'2026-08-01',NULL),
+  (17,'Atharv','Patil','atharv.patil@example.com','Mumbai','silver',1200,'2026-03-30',8),
+  (18,'Pari','Saxena','pari.saxena@example.com','Lucknow','gold',3300,'2025-11-21',NULL),
+  (19,'Dhruv','Malhotra','dhruv.malhotra@example.com','Delhi','platinum',8700,'2025-06-12',NULL),
+  (20,'Riya','Kapoor','riya.kapoor@example.com','Ahmedabad','bronze',400,'2026-05-05',13),
+  (21,'Yash','Thakur','yash.thakur@example.com','Jaipur','silver',1900,'2026-01-15',NULL),
+  (22,'Tara','Bhat','tara.bhat@example.com','Bengaluru','bronze',120,'2026-09-02',14),
+  (23,'Om','Prakash','om.prakash@example.com',NULL,'bronze',60,'2026-09-18',NULL),
+  (24,'Zara','Khan','zara.khan@example.com','Mumbai','gold',4100,'2025-10-28',19),
+  (25,'Neel','Desai','neel.desai@example.com','Ahmedabad','silver',1400,'2026-04-02',NULL),
+  (26,'Meher','Sethi','meher.sethi@example.com','Chandigarh','bronze',0,'2026-10-01',NULL),
+  (27,'Rudra','Mishra','rudra.mishra@example.com','Bhopal','bronze',0,'2026-10-12',24),
+  (28,'Siya','Verma','siya.verma@example.com','Pune','bronze',0,'2026-10-20',NULL),
+  (29,'Laksh','Chawla','laksh.chawla@example.com','Delhi','bronze',50,'2026-10-26',4),
+  (30,'Avni','Hegde','avni.hegde@example.com',NULL,'bronze',0,'2026-11-03',NULL);
+
+-- ── ORDERS ───────────────────────────────────────────────────────────────────
+INSERT INTO orders VALUES
+  (1,25,'2026-08-01 10:52','DELIVERED','UPI','WELCOME100',100,2897),
+  (2,16,'2026-08-02 18:17','CANCELLED','UPI','WELCOME100',100,1799),
+  (3,18,'2026-08-02 19:12','DELIVERED','UPI',NULL,0,1498),
+  (4,14,'2026-08-03 09:48','DELIVERED','UPI',NULL,0,999),
+  (5,4,'2026-08-04 20:15','DELIVERED','UPI',NULL,0,1899),
+  (6,12,'2026-08-05 11:27','DELIVERED','COD',NULL,0,1798),
+  (7,14,'2026-08-06 11:34','DELIVERED','UPI',NULL,0,1499),
+  (8,9,'2026-08-07 20:42','DELIVERED','UPI','WELCOME100',100,699),
+  (9,24,'2026-08-09 19:26','REFUNDED','UPI',NULL,0,3499),
+  (10,9,'2026-08-10 13:56','DELIVERED','UPI',NULL,0,3499),
+  (11,13,'2026-08-11 17:44','CANCELLED','COD',NULL,0,798),
+  (12,18,'2026-08-11 21:01','DELIVERED','NETBANKING',NULL,0,4999),
+  (13,8,'2026-08-13 12:10','DELIVERED','UPI','WELCOME100',100,2399),
+  (14,8,'2026-08-14 18:50','DELIVERED','UPI',NULL,0,17999),
+  (15,8,'2026-08-14 21:39','DELIVERED','UPI',NULL,0,3499),
+  (16,12,'2026-08-16 16:27','DELIVERED','UPI',NULL,0,2499),
+  (17,1,'2026-08-17 21:16','DELIVERED','UPI',NULL,0,2097),
+  (18,12,'2026-08-20 15:46','DELIVERED','UPI',NULL,0,4999),
+  (19,19,'2026-08-20 21:09','REFUNDED','UPI','WELCOME100',100,3399),
+  (20,4,'2026-08-21 20:45','DELIVERED','UPI',NULL,0,18396),
+  (21,19,'2026-08-21 21:14','DELIVERED','CARD',NULL,0,1899),
+  (22,8,'2026-08-22 16:07','DELIVERED','CARD',NULL,0,1899),
+  (23,3,'2026-08-22 19:41','DELIVERED','UPI',NULL,0,7995),
+  (24,9,'2026-08-24 10:27','DELIVERED','UPI',NULL,0,798),
+  (25,19,'2026-08-25 14:19','DELIVERED','NETBANKING',NULL,0,4098),
+  (26,10,'2026-08-25 20:20','DELIVERED','CARD',NULL,0,10797),
+  (27,17,'2026-08-26 14:13','DELIVERED','COD',NULL,0,17796),
+  (28,24,'2026-08-27 14:07','DELIVERED','COD',NULL,0,3499),
+  (29,2,'2026-08-28 13:15','DELIVERED','UPI','WELCOME100',100,3797),
+  (30,2,'2026-09-01 16:45','DELIVERED','UPI',NULL,0,1499),
+  (31,6,'2026-09-01 19:48','DELIVERED','CARD',NULL,0,699),
+  (32,17,'2026-09-02 08:12','DELIVERED','CARD',NULL,0,799),
+  (33,25,'2026-09-03 15:06','DELIVERED','CARD',NULL,0,7998),
+  (34,9,'2026-09-03 20:47','DELIVERED','UPI',NULL,0,8397),
+  (35,16,'2026-09-04 17:22','DELIVERED','UPI',NULL,0,3098),
+  (36,14,'2026-09-05 21:43','DELIVERED','UPI',NULL,0,2898),
+  (37,25,'2026-09-07 09:11','DELIVERED','CARD',NULL,0,1798),
+  (38,15,'2026-09-08 17:51','DELIVERED','UPI',NULL,0,4998),
+  (39,8,'2026-09-09 17:02','DELIVERED','NETBANKING',NULL,0,899),
+  (40,3,'2026-09-10 20:49','DELIVERED','UPI',NULL,0,5597),
+  (41,5,'2026-09-11 15:38','DELIVERED','CARD','WELCOME100',100,899),
+  (42,13,'2026-09-12 17:54','DELIVERED','UPI',NULL,0,4998),
+  (43,9,'2026-09-13 12:01','DELIVERED','UPI',NULL,0,3998),
+  (44,4,'2026-09-15 13:30','DELIVERED','NETBANKING',NULL,0,5398),
+  (45,3,'2026-09-16 20:49','DELIVERED','UPI',NULL,0,1798),
+  (46,24,'2026-09-17 18:31','DELIVERED','UPI',NULL,0,3197),
+  (47,22,'2026-09-19 16:25','DELIVERED','CARD',NULL,0,7999),
+  (48,1,'2026-09-21 11:30','DELIVERED','UPI',NULL,0,1998),
+  (49,14,'2026-09-23 10:51','DELIVERED','UPI',NULL,0,999),
+  (50,21,'2026-09-23 14:26','DELIVERED','UPI',NULL,0,2499),
+  (51,23,'2026-09-24 18:21','DELIVERED','CARD',NULL,0,1598),
+  (52,2,'2026-09-25 15:38','DELIVERED','CARD',NULL,0,3997),
+  (53,7,'2026-09-26 16:26','DELIVERED','UPI',NULL,0,2797),
+  (54,18,'2026-09-26 20:02','DELIVERED','UPI',NULL,0,1598),
+  (55,12,'2026-09-27 17:09','DELIVERED','UPI',NULL,0,3597),
+  (56,21,'2026-09-28 17:57','DELIVERED','UPI',NULL,0,7999),
+  (57,14,'2026-09-30 10:51','DELIVERED','NETBANKING',NULL,0,1197),
+  (58,20,'2026-09-30 16:08','DELIVERED','CARD',NULL,0,8997),
+  (59,4,'2026-10-01 19:15','DELIVERED','UPI',NULL,0,3196),
+  (60,18,'2026-10-01 22:02','DELIVERED','UPI',NULL,0,3895),
+  (61,4,'2026-10-02 12:36','DELIVERED','UPI',NULL,0,1799),
+  (62,4,'2026-10-04 10:35','DELIVERED','COD',NULL,0,4296),
+  (63,19,'2026-10-05 16:45','DELIVERED','UPI',NULL,0,11498),
+  (64,21,'2026-10-06 12:12','DELIVERED','CARD',NULL,0,2297),
+  (65,21,'2026-10-09 15:57','CANCELLED','UPI',NULL,0,798),
+  (66,10,'2026-10-09 16:15','DELIVERED','UPI',NULL,0,12999),
+  (67,17,'2026-10-11 16:45','DELIVERED','CARD',NULL,0,6795),
+  (68,19,'2026-10-13 22:17','DELIVERED','UPI',NULL,0,2499),
+  (69,10,'2026-10-14 09:57','DELIVERED','COD',NULL,0,1899),
+  (70,18,'2026-10-15 12:08','DELIVERED','UPI',NULL,0,599),
+  (71,12,'2026-10-15 16:55','DELIVERED','NETBANKING',NULL,0,6999),
+  (72,12,'2026-10-17 08:03','DELIVERED','CARD',NULL,0,1598),
+  (73,11,'2026-10-18 18:23','DELIVERED','UPI',NULL,0,3598),
+  (74,17,'2026-10-22 22:48','DELIVERED','NETBANKING',NULL,0,11997),
+  (75,8,'2026-10-23 12:24','DELIVERED','CARD',NULL,0,899),
+  (76,4,'2026-10-25 14:17','DELIVERED','UPI',NULL,0,4999),
+  (77,14,'2026-10-26 18:50','DELIVERED','UPI',NULL,0,599),
+  (78,19,'2026-10-27 17:09','DELIVERED','COD',NULL,0,1899),
+  (79,18,'2026-10-28 20:18','DELIVERED','UPI',NULL,0,10997),
+  (80,11,'2026-10-30 13:48','DELIVERED','UPI',NULL,0,599),
+  (81,17,'2026-10-30 19:34','DELIVERED','UPI',NULL,0,599),
+  (82,1,'2026-10-31 17:03','DELIVERED','UPI',NULL,0,4999),
+  (83,13,'2026-11-01 19:15','DELIVERED','UPI',NULL,0,3499),
+  (84,8,'2026-11-01 20:04','DELIVERED','CARD',NULL,0,1998),
+  (85,13,'2026-11-03 10:42','DELIVERED','UPI',NULL,0,1499),
+  (86,15,'2026-11-05 16:54','DELIVERED','UPI',NULL,0,4398),
+  (87,22,'2026-11-06 08:30','DELIVERED','UPI',NULL,0,1999),
+  (88,17,'2026-11-06 11:41','CANCELLED','CARD',NULL,0,5999),
+  (89,6,'2026-11-07 20:00','PAID','CARD','DIWALI10',1199.8,10798.2),
+  (90,19,'2026-11-07 20:02','SHIPPED','COD','DIWALI10',249.7,2247.3),
+  (91,19,'2026-11-07 20:05','SHIPPED','UPI','DIWALI10',119.7,1077.3),
+  (92,19,'2026-11-07 20:07','CANCELLED','UPI',NULL,0,6797),
+  (93,19,'2026-11-07 20:10','PAID','UPI','DIWALI10',599.9,5399.1),
+  (94,9,'2026-11-07 20:13','SHIPPED','CARD','DIWALI10',129.9,1169.1),
+  (95,10,'2026-11-07 20:15','PAID','COD','DIWALI10',599.9,5399.1),
+  (96,1,'2026-11-07 20:18','PAID','COD','DIWALI10',399.9,3599.1),
+  (97,2,'2026-11-07 20:20','PAID','UPI',NULL,0,9297),
+  (98,24,'2026-11-07 20:23','PAID','UPI','DIWALI10',519.6,4676.4),
+  (99,4,'2026-11-07 20:26','PAID','COD','DIWALI10',149.8,1348.2),
+  (100,19,'2026-11-07 20:28','PAID','NETBANKING','DIWALI10',779.8,7018.2),
+  (101,2,'2026-11-07 20:31','PAID','COD','DIWALI10',599.9,5399.1),
+  (102,1,'2026-11-07 20:33','SHIPPED','UPI',NULL,0,2097),
+  (103,23,'2026-11-07 20:36','PAID','UPI',NULL,0,9498),
+  (104,10,'2026-11-07 20:39','SHIPPED','CARD','DIWALI10',599.9,5399.1),
+  (105,23,'2026-11-07 20:41','SHIPPED','NETBANKING','DIWALI10',219.7,1977.3),
+  (106,1,'2026-11-07 20:44','SHIPPED','CARD',NULL,0,2998),
+  (107,3,'2026-11-07 20:46','SHIPPED','UPI','DIWALI10',99.9,899.1),
+  (108,8,'2026-11-07 20:49','SHIPPED','CARD',NULL,0,5999),
+  (109,14,'2026-11-07 20:52','SHIPPED','UPI','DIWALI10',879.7,7917.3),
+  (110,15,'2026-11-07 20:54','SHIPPED','UPI',NULL,0,5999),
+  (111,22,'2026-11-08 09:31','SHIPPED','UPI',NULL,0,3796),
+  (112,3,'2026-11-08 12:23','SHIPPED','UPI',NULL,0,2697),
+  (113,2,'2026-11-08 15:31','PAID','UPI',NULL,0,2697),
+  (114,7,'2026-11-08 18:58','PAID','COD',NULL,0,899),
+  (115,19,'2026-11-09 09:13','PAID','COD',NULL,0,4095),
+  (116,9,'2026-11-09 12:50','PENDING_PAYMENT','COD',NULL,0,1999),
+  (117,12,'2026-11-09 15:59','PENDING_PAYMENT','UPI',NULL,0,2197);
+
+-- ── ORDER ITEMS ──────────────────────────────────────────────────────────────
+INSERT INTO order_items VALUES
+  (1,1,18,3,999), (2,2,21,1,1899), (3,3,26,1,599),
+  (4,3,9,1,899), (5,4,18,1,999), (6,5,21,1,1899),
+  (7,6,14,2,899), (8,7,3,1,1499), (9,8,22,1,799),
+  (10,9,4,1,3499), (11,10,4,1,3499), (12,11,8,2,399),
+  (13,12,13,1,4999), (14,13,19,1,2499), (15,14,11,1,17999),
+  (16,15,4,1,3499), (17,16,2,1,2499), (18,17,25,3,699),
+  (19,18,6,1,4999), (20,19,16,1,3499), (21,20,26,1,599),
+  (22,20,12,1,1799), (23,20,1,2,7999), (24,21,21,1,1899),
+  (25,22,21,1,1899), (26,23,2,1,2499), (27,23,19,1,2499),
+  (28,23,18,3,999), (29,24,8,2,399), (30,25,16,1,3499),
+  (31,25,26,1,599), (32,26,27,1,1299), (33,26,2,1,2499),
+  (34,26,5,1,6999), (35,27,1,2,7999), (36,27,9,2,899),
+  (37,28,4,1,3499), (38,29,21,1,1899), (39,29,18,2,999),
+  (40,30,3,1,1499), (41,31,25,1,699), (42,32,22,1,799),
+  (43,33,10,2,3999), (44,34,5,1,6999), (45,34,18,1,999),
+  (46,34,8,1,399), (47,35,26,1,599), (48,35,2,1,2499),
+  (49,36,18,1,999), (50,36,21,1,1899), (51,37,14,2,899),
+  (52,38,24,1,1499), (53,38,4,1,3499), (54,39,14,1,899),
+  (55,40,10,1,3999), (56,40,22,2,799), (57,41,18,1,999),
+  (58,42,2,2,2499), (59,43,7,2,1999), (60,44,21,1,1899),
+  (61,44,4,1,3499), (62,45,9,2,899), (63,46,12,1,1799),
+  (64,46,25,2,699), (65,47,1,1,7999), (66,48,18,2,999),
+  (67,49,18,1,999), (68,50,2,1,2499), (69,51,22,2,799),
+  (70,52,12,1,1799), (71,52,25,1,699), (72,52,3,1,1499),
+  (73,53,12,1,1799), (74,53,8,1,399), (75,53,26,1,599),
+  (76,54,22,2,799), (77,55,12,1,1799), (78,55,9,2,899),
+  (79,56,1,1,7999), (80,57,8,3,399), (81,58,4,1,3499),
+  (82,58,2,1,2499), (83,58,23,1,2999), (84,59,8,3,399),
+  (85,59,7,1,1999), (86,60,9,2,899), (87,60,25,3,699),
+  (88,61,12,1,1799), (89,62,2,1,2499), (90,62,26,3,599),
+  (91,63,4,1,3499), (92,63,1,1,7999), (93,64,3,1,1499),
+  (94,64,8,2,399), (95,65,8,2,399), (96,66,20,1,12999),
+  (97,67,26,3,599), (98,67,2,2,2499), (99,68,2,1,2499),
+  (100,69,21,1,1899), (101,70,26,1,599), (102,71,5,1,6999),
+  (103,72,22,2,799), (104,73,12,2,1799), (105,74,3,1,1499),
+  (106,74,16,1,3499), (107,74,5,1,6999), (108,75,9,1,899),
+  (109,76,13,1,4999), (110,77,26,1,599), (111,78,21,1,1899),
+  (112,79,2,1,2499), (113,79,5,1,6999), (114,79,3,1,1499),
+  (115,80,26,1,599), (116,81,26,1,599), (117,82,13,1,4999),
+  (118,83,4,1,3499), (119,84,18,2,999), (120,85,3,1,1499),
+  (121,86,21,1,1899), (122,86,2,1,2499), (123,87,7,1,1999),
+  (124,88,17,1,5999), (125,89,1,2,5999), (126,90,26,2,599),
+  (127,90,27,1,1299), (128,91,8,3,399), (129,92,1,1,5999),
+  (130,92,8,2,399), (131,93,1,1,5999), (132,94,27,1,1299),
+  (133,95,1,1,5999), (134,96,10,1,3999), (135,97,1,1,5999),
+  (136,97,19,1,2499), (137,97,22,1,799), (138,98,2,1,2499),
+  (139,98,9,3,899), (140,99,9,1,899), (141,99,26,1,599),
+  (142,100,1,1,5999), (143,100,12,1,1799), (144,101,1,1,5999),
+  (145,102,26,2,599), (146,102,9,1,899), (147,103,5,1,6999),
+  (148,103,2,1,2499), (149,104,1,1,5999), (150,105,8,1,399),
+  (151,105,9,2,899), (152,106,24,2,1499), (153,107,18,1,999),
+  (154,108,1,1,5999), (155,109,1,1,5999), (156,109,12,1,1799),
+  (157,109,18,1,999), (158,110,1,1,5999), (159,111,3,1,1499),
+  (160,111,25,2,699), (161,111,9,1,899), (162,112,21,1,1899),
+  (163,112,8,2,399), (164,113,9,1,899), (165,113,18,1,999),
+  (166,113,22,1,799), (167,114,14,1,899), (168,115,3,1,1499),
+  (169,115,9,2,899), (170,115,8,2,399), (171,116,7,1,1999),
+  (172,117,14,2,899), (173,117,8,1,399);
+
+-- ── REVIEWS ──────────────────────────────────────────────────────────────────
+INSERT INTO reviews VALUES
+  (1,18,25,4,'2026-08-13'), (2,11,8,5,'2026-08-26'), (3,4,8,3,'2026-08-19'),
+  (4,2,12,5,'2026-08-25'), (5,25,1,5,'2026-08-29'), (6,6,12,4,'2026-09-01'),
+  (7,26,4,5,'2026-08-25'), (8,12,4,3,'2026-09-01'), (9,1,4,4,'2026-08-31'),
+  (10,21,19,5,'2026-09-02'), (11,27,10,4,'2026-09-02'), (12,5,10,4,'2026-08-30'),
+  (13,9,17,3,'2026-09-03'), (14,4,24,1,'2026-08-31'), (15,18,2,4,'2026-09-04'),
+  (16,3,2,5,'2026-09-06'), (17,25,6,5,'2026-09-11'), (18,10,25,2,'2026-09-12'),
+  (19,5,9,5,'2026-09-08'), (20,8,9,4,'2026-09-14'), (21,26,16,4,'2026-09-13'),
+  (22,2,16,5,'2026-09-08'), (23,18,14,5,'2026-09-13'), (24,24,15,4,'2026-09-18'),
+  (25,14,8,3,'2026-09-19'), (26,22,3,5,'2026-09-18'), (27,18,5,3,'2026-09-15'),
+  (28,2,13,5,'2026-09-16'), (29,21,4,5,'2026-09-27'), (30,9,3,4,'2026-09-22'),
+  (31,12,24,4,'2026-09-24'), (32,25,24,5,'2026-09-25'), (33,18,1,5,'2026-10-01'),
+  (34,22,23,4,'2026-09-29'), (35,25,2,5,'2026-10-06'), (36,26,7,5,'2026-10-08'),
+  (37,22,18,5,'2026-10-07'), (38,12,12,4,'2026-10-01'), (39,1,21,4,'2026-10-10'),
+  (40,8,14,5,'2026-10-06'), (41,23,20,4,'2026-10-08'), (42,8,4,4,'2026-10-08'),
+  (43,9,18,2,'2026-10-10'), (44,25,18,5,'2026-10-05'), (45,2,4,5,'2026-10-14'),
+  (46,20,10,5,'2026-10-17'), (47,2,17,2,'2026-10-18'), (48,2,19,4,'2026-10-21'),
+  (49,21,10,5,'2026-10-20'), (50,5,12,5,'2026-10-23'), (51,22,12,4,'2026-10-26'),
+  (52,12,11,5,'2026-10-29'), (53,3,17,5,'2026-11-01'), (54,9,8,3,'2026-10-27'),
+  (55,2,18,3,'2026-11-01'), (56,5,18,5,'2026-11-07'), (57,3,18,5,'2026-11-02'),
+  (58,26,17,5,'2026-11-05');
 `;
 
 // ── Schema reference shown in the "Schema" panel ──────────────────────────────
 const SCHEMA_INFO = [
-  { table: 'airlines', cols: 'airline_id, code, name, country, founded, fleet_size, hub' },
-  { table: 'airports', cols: 'airport_id, iata_code, name, city, country, timezone' },
-  { table: 'routes', cols: 'route_id, airline_id, origin_id, dest_id, distance_km' },
-  { table: 'flights', cols: 'flight_id, route_id, flight_number, departure_time, arrival_time, status, aircraft, seats_total, seats_booked' },
-  { table: 'passengers', cols: 'passenger_id, first_name, last_name, email, nationality, tier, total_miles, joined_date' },
-  { table: 'bookings', cols: 'booking_id, passenger_id, flight_id, booking_date, seat, class, fare, status, checked_in' },
+  { table: 'categories', cols: 'category_id, name, parent_id' },
+  { table: 'brands', cols: 'brand_id, name, country, founded' },
+  { table: 'products', cols: 'product_id, sku, name, category_id, brand_id, price, mrp, launched_on' },
+  { table: 'stock', cols: 'product_id, on_hand, reserved' },
+  { table: 'customers', cols: 'customer_id, first_name, last_name, email, city, tier, loyalty_points, joined_on, referred_by' },
+  { table: 'orders', cols: 'order_id, customer_id, order_date, status, payment_method, coupon_code, discount, total_amount' },
+  { table: 'order_items', cols: 'order_item_id, order_id, product_id, quantity, unit_price' },
+  { table: 'reviews', cols: 'review_id, product_id, customer_id, rating, reviewed_on' },
 ];
 
 // ── Result Table ──────────────────────────────────────────────────────────────
@@ -384,7 +503,7 @@ const SqlPlayground = memo(function SqlPlayground() {
   const [initError, setInitError] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  const [sql, setSql] = useState('-- Try a query, or pick one from the dropdown above\nSELECT * FROM airlines;');
+  const [sql, setSql] = useState('-- Try a query, or pick one from the dropdown above\nSELECT * FROM products;');
   const [results, setResults] = useState(null);
   const [error, setError] = useState(null);
   const [queryTime, setQueryTime] = useState(null);
@@ -480,7 +599,7 @@ const SqlPlayground = memo(function SqlPlayground() {
       }}>
         <TableChart sx={{ color: 'primary.main', fontSize: 20 }} />
         <Typography variant="subtitle2" sx={{ fontWeight: 700, flex: 1, fontSize: '0.85rem' }}>
-          SQL Playground — Airline Database
+          SQL Playground — ShopNorth Database
         </Typography>
 
         {/* Sample query dropdown */}
@@ -647,7 +766,7 @@ const SqlPlayground = memo(function SqlPlayground() {
         bgcolor: dark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.02)',
         display: 'flex', gap: 1, flexWrap: 'wrap',
       }}>
-        {['airlines(5)', 'airports(10)', 'routes(21)', 'flights(28)', 'passengers(30)', 'bookings(86)'].map(t => (
+        {['categories(12)', 'brands(8)', 'products(28)', 'stock(28)', 'customers(30)', 'orders(117)', 'order_items(173)', 'reviews(58)'].map(t => (
           <Chip key={t} label={t} size="small" variant="outlined"
             sx={{ fontSize: '0.65rem', height: 20, borderRadius: 1 }} />
         ))}
