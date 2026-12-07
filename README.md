@@ -564,10 +564,10 @@ ArchNorth was designed, curated, and directed by **[VinayakSV](https://github.co
 
 ## 🔒 Privacy
 
-- Notes, the theme choice and the code language (such as Java or Python) are stored only in the visitor's browser (localStorage). Nothing is sent to a server.
+- Notes, the theme choice, the code language (such as Java or Python) and the analytics choice are stored only in the visitor's browser (localStorage). Nothing is sent to a server.
 - A service worker caches the site's files for offline use. It stores no personal data.
 - Fonts (Inter, Fira Code) are bundled with the site, so pages never contact Google Fonts.
-- Google Analytics 4 runs in consent mode with storage denied: no analytics or advertising cookies, but Google still receives cookieless page-view pings (IP address, browser details). The License page links to [how Google uses information from sites that use its services](https://policies.google.com/technologies/partner-sites), as Google's terms require.
+- Google Analytics 4 loads only after the visitor chooses *Allow* in a one-time banner. Then it sets the `_ga` and `_ga_E6L04TDG50` cookies (up to 2 years) and sends Google page views, the IP address and browser details; Google signals and ad personalization are off. Without *Allow*, nothing is sent to Google. The License page links to [how Google uses information from sites that use its services](https://policies.google.com/technologies/partner-sites), as Google's terms require, and lets visitors change their choice.
 - GitHub Pages hosts the site, and GitHub logs visitor IP addresses for security.
 - Google sign-in (Firebase) is used only for the owner's private page, and Firebase loads only on that page; visitors never sign in.
 - Feedback is sent by email (`archnorth.learn@gmail.com`); addresses and messages are used only to reply and improve ArchNorth.

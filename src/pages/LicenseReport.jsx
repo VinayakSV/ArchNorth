@@ -1,5 +1,6 @@
 import { Link as RouterLink } from 'react-router-dom';
-import { Box, Typography, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper, Chip, Divider, Link } from '@mui/material';
+import { Box, Typography, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper, Chip, Divider, Link, Button } from '@mui/material';
+import useAnalyticsConsent from '../hooks/useAnalyticsConsent';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import GavelIcon from '@mui/icons-material/Gavel';
 import { FEEDBACK_EMAIL } from '../lib/feedback';
@@ -67,10 +68,10 @@ const LEGAL_NOTES = [
 ];
 
 const PRIVACY = [
-  <><strong>No account needed.</strong> Your notes, your light or dark theme choice, and your code language (such as Java or Python) are saved only in your own browser (local storage). They are never sent to a server, and clearing this site&apos;s data in your browser deletes them.</>,
+  <><strong>No account needed.</strong> Your notes, your light or dark theme choice, your code language (such as Java or Python) and your analytics choice are saved only in your own browser (local storage). They are never sent to a server, and clearing this site&apos;s data in your browser deletes them.</>,
   <><strong>Offline support:</strong> a service worker keeps the site&apos;s files in your browser&apos;s cache, so pages load quickly and work offline. It stores no personal data.</>,
   <><strong>Fonts</strong> are bundled with the site, so loading a page doesn&apos;t contact Google Fonts or any other font service.</>,
-  <><strong>Analytics:</strong> Google Analytics 4 runs in consent mode with all storage denied, so it sets no analytics or advertising cookies. Google still receives anonymous page-view pings, including your IP address and browser details, to count visits. See <Link href="https://policies.google.com/technologies/partner-sites" {...external}>how Google uses information from sites that use its services</Link>; <Link href="https://policies.google.com/privacy" {...external}>Google&apos;s privacy policy</Link> applies to that data.</>,
+  <><strong>Analytics, only if you allow it:</strong> a small banner asks once. If you choose <em>Allow</em>, Google Analytics 4 loads, sets two cookies (<code>_ga</code> and <code>_ga_E6L04TDG50</code>, kept for up to 2 years), and sends Google the pages you view, your IP address and browser details, to count visits. Google signals and ad personalization are off. If you choose <em>No thanks</em>, or don&apos;t choose, nothing is sent to Google. See <Link href="https://policies.google.com/technologies/partner-sites" {...external}>how Google uses information from sites that use its services</Link>; <Link href="https://policies.google.com/privacy" {...external}>Google&apos;s privacy policy</Link> applies to that data. You can change your choice below.</>,
   <><strong>Hosting:</strong> GitHub Pages serves the site, and GitHub logs visitors&apos; IP addresses for security. <Link href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" {...external}>GitHub&apos;s privacy statement</Link> applies.</>,
   <><strong>Sign-in</strong> (Google, through Firebase) exists only for the site owner&apos;s private page. Firebase loads only on that page, so it never runs for other visitors.</>,
   <><strong>Feedback</strong> is sent by email. Your address and message are seen only by the site owner, used only to reply and improve ArchNorth, and never shared.</>,
@@ -90,6 +91,21 @@ const bulletList = (items) => (
     {items.map((item, i) => <li key={i}><Typography variant="body2">{item}</Typography></li>)}
   </Box>
 );
+
+const CHOICE_TEXT = { granted: 'Allowed: visits are counted with Google Analytics.', denied: 'Not allowed: nothing is sent to Google.' };
+
+// Shows the visitor's analytics choice and lets them change it (the banner asks again).
+function AnalyticsChoice() {
+  const { choice, reset } = useAnalyticsConsent();
+  return (
+    <Paper variant="outlined" sx={{ p: 2, mt: 2, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.5 }}>
+      <Typography variant="body2" sx={{ flex: '1 1 240px' }}>
+        <strong>Your analytics choice:</strong> {CHOICE_TEXT[choice] || 'Not chosen yet.'}
+      </Typography>
+      {choice && <Button variant="outlined" onClick={reset} sx={{ minHeight: 48 }}>Change my choice</Button>}
+    </Paper>
+  );
+}
 
 export default function LicenseReport() {
   return (
@@ -167,6 +183,7 @@ export default function LicenseReport() {
 
       {sectionTitle('Privacy')}
       {bulletList(PRIVACY)}
+      <AnalyticsChoice />
 
       <Paper variant="outlined" sx={{ p: 2, mt: 4, bgcolor: 'action.hover' }}>
         <Typography variant="body2" color="text.secondary" textAlign="center">

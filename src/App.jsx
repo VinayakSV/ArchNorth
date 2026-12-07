@@ -5,6 +5,7 @@ import Layout from './components/layout/Layout';
 import AppLoader from './components/common/AppLoader';
 import ErrorBoundary from './components/common/ErrorBoundary';
 import RouteProgressBar from './components/common/RouteProgressBar';
+import AnalyticsConsent from './components/common/AnalyticsConsent';
 import NotFound from './pages/NotFound';
 import {
   Landing, Home, Dashboard, Tutorials, TutorialDetail, Notes, LicenseReport, PrivateProgress, Feedback,
@@ -42,6 +43,7 @@ export default function App() {
       <BrowserRouter basename="/ArchNorth">
         <RouteProgressBar />
         <AppRoutes />
+        <AnalyticsConsent />
       </BrowserRouter>
     </ThemeProvider>
   );

@@ -49,27 +49,7 @@
       }(window.location));
     </script>
 
-    <!-- Google Analytics 4 with Consent Mode V2 — cookie-less by default -->
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      // Deny all storage by default, so no analytics/ad cookies are set. GA still receives cookieless
-      // pings (IP address, user agent), which is disclosed in the Privacy section of /license.
-      gtag('consent', 'default', {
-        analytics_storage: 'denied',
-        ad_storage: 'denied',
-        ad_user_data: 'denied',
-        ad_personalization: 'denied',
-        wait_for_update: 500
-      });
-    </script>
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-E6L04TDG50"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-      gtag('config', 'G-E6L04TDG50', { anonymize_ip: true });
-    </script>
+    <!-- Google Analytics loads only after the visitor allows it: see src/components/common/AnalyticsConsent.jsx -->
   </head>
   <body>
     <div id="root">
