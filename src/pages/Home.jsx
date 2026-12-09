@@ -30,7 +30,7 @@ export default function Home() {
           background: 'linear-gradient(135deg, var(--accent) 0%, var(--text-primary) 100%)',
           WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent',
         }}>
-          Welcome Back 👋
+          Welcome 👋
         </Typography>
         <Typography variant="h6" color="text.secondary" sx={{ mb: 4, maxWidth: 500, mx: 'auto', lineHeight: 1.7 }}>
           Your personal learning hub. Pick a topic and dive in.
