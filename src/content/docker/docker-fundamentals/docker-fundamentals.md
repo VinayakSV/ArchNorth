@@ -1336,7 +1336,7 @@ Docker uses two Linux kernel features. First, **namespaces** — each container 
 
 **Q: "What is a multi-stage build and why do you use it?"**
 
-A multi-stage build uses multiple FROM instructions in one Dockerfile, each starting a new stage. In the build stage I use a full JDK + Maven to compile and package the application. In the runtime stage I start from a minimal JRE image and only COPY the compiled JAR from the build stage. Nothing else transfers — not the Maven binary, not the .m2 cache, not the source code, not the .class files. This reduces the final image size by 3–5x and dramatically reduces attack surface because the runtime image contains only what's needed to run the app. At my previous company we went from 850MB images to 220MB by adopting multi-stage builds — smaller images pull faster and our deployment time dropped significantly.
+A multi-stage build uses multiple FROM instructions in one Dockerfile, each starting a new stage. In the build stage I use a full JDK + Maven to compile and package the application. In the runtime stage I start from a minimal JRE image and only COPY the compiled JAR from the build stage. Nothing else transfers — not the Maven binary, not the .m2 cache, not the source code, not the .class files. This reduces the final image size by 3–5x and dramatically reduces attack surface because the runtime image contains only what's needed to run the app. ShopNorth's services went from about 680 MB to about 210 MB this way, and smaller images pull faster, so new pods start sooner during a scale-out.
 
 </div>
 

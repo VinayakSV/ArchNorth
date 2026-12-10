@@ -1815,9 +1815,9 @@ The Client Credentials flow is for machine-to-machine authentication — no user
 
 <div class="callout-interview">
 
-**Q: "How would you migrate several products from PingOne to Auth0 without breaking authorization?"**
+**Q: "ShopNorth wants discounts managed separately from prices. How do you split the write:prices permission without locking admins out?"**
 
-Picture several B2B products sharing one PingOne tenant, with enterprise customers logging in every day. Login itself is the easy part; the risk is authorization. Role names from PingOne are baked into `@PreAuthorize` annotations across many controllers, and changing every one of them widens the blast radius. So I'd do all role translation in one place: a custom `JwtAuthenticationConverter` in Spring Security that reads Auth0's namespaced role claims and maps them to the exact `GrantedAuthority` names the code already expects. The application code stays identical. For the cutover, I'd run both identity providers side by side behind a feature flag, with the API accepting tokens from either issuer (Spring's `JwtIssuerAuthenticationManagerResolver` supports this). Customers move in waves, and I'd watch login success and 403 rates per customer before each wave. Done this way, the migration needs no downtime and customers don't notice it.
+Today price admins have `write:prices`, and the discount endpoints check it too. The plan is to add a new `write:discounts` permission and require it on those endpoints. The risk isn't Auth0, it's timing. Access tokens already issued live for up to 15 minutes and still carry only the old permission. If the code switches first, admins get 403s mid-task. So I'd expand first and contract later. Step one: in the Spring Security `JwtAuthenticationConverter`, the one place that turns token claims into authorities, I'd add a temporary alias. A token with `write:prices` also gets `PERM_write:discounts`. The discount controllers then check only the new name from the first deploy, so they change once. Step two: create the permission in Auth0 and assign it to the right role. Step three: wait at least one token lifetime, then remove the alias and watch the 403 rate on the discount endpoints. No downtime, no surprise lockouts, and the old permission now means prices only.
 
 </div>
 
